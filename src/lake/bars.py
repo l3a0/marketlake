@@ -507,6 +507,12 @@ class BarWindow:
     ``None`` means the request omits the parameter and lets Schwab pick, which is a third state
     rather than a false. That is what the daily fetch asks for and what the minute fetch asked
     for until marketlake #421.
+
+    ``regular_close`` is where the vendor's ``1m`` reply runs to under ``extended_hours=false``,
+    the close of the regular schedule. On a regular session it equals ``end``. On an early close
+    it is later, and the candles from ``end`` up to it are expected: :func:`select_session_rows`
+    drops them and :func:`check_bar_span` does not count them as outside the bounds. ``None``
+    means the window expects no such stretch, which is what ``1d`` carries.
     """
 
     session: date
@@ -514,6 +520,15 @@ class BarWindow:
     start: datetime
     end: datetime
     extended_hours: bool | None
+    regular_close: datetime | None = None
+
+    @property
+    def reply_end(self) -> datetime:
+        """The end of what a reply may carry, past which a candle means the bounds were ignored.
+
+        It is ``regular_close`` when the window names one and ``end`` otherwise.
+        """
+        return self.end if self.regular_close is None else self.regular_close
 
 
 @dataclass(frozen=True)
@@ -584,9 +599,18 @@ def bar_window(freq: str, bounds, *, margin: timedelta = DAILY_WINDOW_MARGIN) ->
 
     Both ends come from the calendar through ``bounds``, so an early close shortens the window
     with no literal here, and the span check's ends rule compares against these two instants
-    rather than against 390. Whether the vendor honours an early close under the flag is
-    unmeasured, and no early close has yet been fetched. It fails closed: a response reaching
-    past a short session's close is refused rather than landed.
+    rather than against 390.
+
+    **The vendor does not honour an early close under the flag.** Marketlake #1052 measured it on
+    2026-11-27, the day after Thanksgiving, which closed at 13:00. Asked for 09:30 to 13:00 with
+    ``extended_hours=false``, Schwab returned candles from 09:30 to 15:59 for GLD, QQQ and SPY,
+    clipped to its regular 09:30 to 16:00 hours rather than to the early close, and USO's reply
+    spanned 389 minutes. The candles from 13:00 on are after-hours trades. So the ``1m`` window
+    also carries ``bounds.regular_close``, the regular schedule's close from the calendar.
+    :func:`select_session_rows` drops the candles from the early close up to it, and
+    :func:`check_bar_span` does not count them as outside the bounds. A candle before the open,
+    or at or after the regular close, still refuses the fetch, and on a regular session the
+    regular close is the equity close, so nothing changes there.
 
     ``1d`` asks for a bracket a ``margin`` wider on each side. ``DAILY_WINDOW_MARGIN`` carries
     why in full, and the short version is that a daily candle is stamped near midnight Eastern
@@ -611,6 +635,7 @@ def bar_window(freq: str, bounds, *, margin: timedelta = DAILY_WINDOW_MARGIN) ->
             start=bounds.open,
             end=bounds.equity_close,
             extended_hours=MINUTE_EXTENDED_HOURS,
+            regular_close=bounds.regular_close,
         )
     return BarWindow(
         session=bounds.day,
@@ -688,10 +713,21 @@ def select_session_rows(rows: Sequence[dict], window: BarWindow) -> list[dict]:
     from another session is exactly what the span check is there to refuse, and silently
     keeping it would put another session's minute in this session's partition.
 
+    **On an early close it drops the candles from the early close up to the regular close.**
+    The vendor clips a ``1m`` reply to its regular hours rather than to the early close, which
+    marketlake #1052 measured, so those candles are expected and are after-hours trades. They
+    never reach the partition. A candle at or after the regular close is kept, so the span check
+    sees it and refuses the fetch.
+
     The session each stamp names is :func:`bar_session`'s at the window's own frequency, so a
     daily candle is read by the rule :func:`daily_session_of` carries.
     """
-    return [row for row in rows if bar_session(str(row["bar_ts"]), window.freq) == window.session]
+    selected = [
+        row for row in rows if bar_session(str(row["bar_ts"]), window.freq) == window.session
+    ]
+    if window.freq == DAILY_FREQ:
+        return selected
+    return [row for row in selected if not window.end <= _instant(row) < window.reply_end]
 
 
 def daily_session_of(bar_ts: str) -> date:
@@ -791,7 +827,10 @@ def check_bar_span(
 
     On ``1m`` it is the two ends. ``min`` must equal the window's start and ``max`` must equal
     its end minus a minute, because a candle is stamped at its minute's open, so a window
-    running to the equity close is fully covered by stamps ending at 15:59.
+    running to the equity close is fully covered by stamps ending at 15:59. On an early close
+    the ends are judged on what :func:`select_session_rows` kept, which stops at 12:59, and a
+    candle from the early close up to the window's ``regular_close`` is not outside the bounds,
+    because the vendor clips to its regular hours. Marketlake #1052 measured that.
 
     **Counting candles instead was rejected for want of an answer, and the answer has since
     arrived without changing the verdict.** The question was whether a real Schwab 1-min
@@ -905,7 +944,7 @@ def check_bar_span(
         sessions = {daily_session_of(str(row["bar_ts"])) for row in built}
         covered = float(len(sessions)) if outside else (1.0 if selected else 0.0)
         return SpanCoverage(covers=bool(selected) and not outside, covered=covered, requested=1.0)
-    outside = [row for row in built if not window.start <= _instant(row) < window.end]
+    outside = [row for row in built if not window.start <= _instant(row) < window.reply_end]
     requested = (window.end - window.start) / minute
     if not selected:
         return SpanCoverage(covers=False, covered=0.0, requested=requested)

@@ -1482,6 +1482,208 @@ def test_a_response_covering_more_than_was_asked_for_is_refused_too(
     assert held.finding.check == CHECK_BAR_SPAN
 
 
+# -- an early close's minute reply, marketlake #1052 -------------------------------------
+
+# The session above, declared an early close at 13:00 with the regular schedule closing at 16:00.
+# Both are spelled here rather than read off ``CLOSE_ET`` or the calendar, so a rule that moved
+# either constant would not move the fixture with it.
+EARLY_CLOSE_ET = datetime.fromisoformat("2026-09-14T13:00:00-04:00")
+REGULAR_CLOSE_ET = datetime.fromisoformat("2026-09-14T16:00:00-04:00")
+
+
+def _early_close_calendar() -> FakeCalendar:
+    return FakeCalendar(
+        {
+            SESSION: SessionTimes(
+                OPEN_ET, EARLY_CLOSE_ET, early_close=True, regular_close=REGULAR_CLOSE_ET
+            ),
+        }
+    )
+
+
+def _early_close_run(root: Path, candles: list[dict], *, now: datetime = FIRST_NIGHT):
+    """One ``1m`` sweep of the early-close session, replaying ``candles`` for 09:30 to 13:00.
+
+    The recording is keyed on the window the request carries, 09:30 to the 13:00 early close,
+    so a fetch that asked for the regular close instead would miss it and raise.
+    """
+    cassette = Cassette(
+        interactions=tuple(
+            bars_interactions(
+                "SPY",
+                MINUTE_FREQ,
+                [(OPEN_ET, EARLY_CLOSE_ET, candles)],
+                extended_hours=MINUTE_EXTENDED_HOURS,
+            )
+        )
+    )
+    return fetch_session_bars(
+        lake_root=root,
+        vendor=_RecordingVendor(cassette),
+        clock=ManualClock(now),
+        calendar=_early_close_calendar(),
+        roster=_roster({"SPY": ["1m"]}),
+        session=SESSION,
+    )
+
+
+def _candle_at(when: datetime) -> dict:
+    return bars_candle(when, open_=650.0, high=650.5, low=649.9, close=650.2, volume=10_000)
+
+
+def test_an_early_close_lands_its_session_from_a_reply_running_to_the_regular_close(
+    fixture_lake: FixtureLake,
+):
+    """2026-11-27's reply, which the sweep held every night until marketlake #1052.
+
+    Asked for 09:30 to the 13:00 early close with ``extended_hours=false``, Schwab returned 390
+    candles, 09:30 to 15:59, clipped to its regular hours. The 180 from 13:00 on are expected and
+    are dropped, and the 210 that are left meet the ends rule: 09:30 first and 12:59 last.
+    """
+    root = _lake(fixture_lake)
+    reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET)
+    assert len(reply) == 390
+
+    result = _early_close_run(root, reply)
+
+    assert result.held == ()
+    (landed,) = result.landed
+    assert landed.freq == MINUTE_FREQ
+    table = pa.parquet.read_table(_partition(root, "SPY", MINUTE_FREQ))
+    assert table.num_rows == 210
+    stamps = sorted(datetime.fromisoformat(ts) for ts in table.column("bar_ts").to_pylist())
+    assert stamps[0] == OPEN_ET
+    assert stamps[-1] == datetime.fromisoformat("2026-09-14T12:59:00-04:00")
+
+
+def test_an_early_close_reply_that_stops_at_the_early_close_lands_too(fixture_lake: FixtureLake):
+    """A vendor that honours the early close is not refused for leaving out the trailing hours."""
+    root = _lake(fixture_lake)
+
+    result = _early_close_run(root, _dense_minute_candles(OPEN_ET, EARLY_CLOSE_ET))
+
+    assert result.held == ()
+    assert pa.parquet.read_table(_partition(root, "SPY", MINUTE_FREQ)).num_rows == 210
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "2026-09-14T16:00:00-04:00",  # at the regular close
+        "2026-09-14T16:05:00-04:00",  # past it
+        "2026-09-14T09:29:00-04:00",  # before the open
+    ],
+)
+def test_an_early_close_still_refuses_a_candle_outside_the_regular_hours(
+    fixture_lake: FixtureLake, stray: str
+):
+    """A reply that ignored the bounds is still caught on an early close.
+
+    Only the candles from the early close up to the regular close are expected. One at or after
+    the regular close, or before the open, means the vendor did not clip to the hours the flag
+    asks for, and the fetch is refused under the span check with nothing landed.
+    """
+    root = _lake(fixture_lake)
+    reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET) + [
+        _candle_at(datetime.fromisoformat(stray))
+    ]
+
+    result = _early_close_run(root, reply)
+
+    assert result.landed == ()
+    assert not _partition(root, "SPY", MINUTE_FREQ).exists()
+    (held,) = result.held
+    assert held.finding.check == CHECK_BAR_SPAN
+    assert held.finding.event == MINUTE_FREQ
+    assert held.finding.against == 210.0, "minutes requested, open to the early close"
+
+
+def test_an_early_close_reply_missing_its_last_minute_is_still_refused(fixture_lake: FixtureLake):
+    """Dropping the trailing hours does not stand in for the 12:59 candle the ends rule wants.
+
+    The reply runs 09:30 to 15:59 with 12:59 missing, so what is left after the drop ends at
+    12:58, one minute short of the early close.
+    """
+    root = _lake(fixture_lake)
+    last_minute = datetime.fromisoformat("2026-09-14T12:59:00-04:00")
+    reply = [
+        candle
+        for candle in _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET)
+        if candle["datetime"] != int(last_minute.timestamp() * 1000)
+    ]
+    assert len(reply) == 389
+
+    result = _early_close_run(root, reply)
+
+    assert result.landed == ()
+    (held,) = result.held
+    assert held.finding.check == CHECK_BAR_SPAN
+    assert held.finding.computed == 209.0
+    assert held.finding.against == 210.0
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "2026-09-14T16:00:00-04:00",  # at the close
+        "2026-09-14T13:00:00-04:00",  # inside the session, so it is kept rather than dropped
+    ],
+)
+def test_a_regular_session_keeps_every_candle_and_refuses_one_at_the_close(stray: str):
+    """On a regular session the regular close is the equity close, so nothing is dropped.
+
+    The window builder reads the regular close off the bounds, and on a regular session it
+    equals the equity close. A 16:00 candle is still outside the bounds and refuses the fetch,
+    and a 13:00 candle is an ordinary minute of the session that the selection keeps.
+    """
+    calendar = weekday_sessions(MONDAY)
+    window = bar_window(
+        MINUTE_FREQ, SessionClock(ManualClock(FIRST_NIGHT), calendar).bounds(SESSION)
+    )
+    assert window.regular_close == CLOSE_ET
+    built = journal.bars_rows(
+        {
+            "candles": _dense_minute_candles(OPEN_ET, CLOSE_ET)
+            + [_candle_at(datetime.fromisoformat(stray))],
+            "symbol": "SPY",
+            "empty": False,
+        },
+        ticker="SPY",
+        freq=MINUTE_FREQ,
+        instrument_id=1,
+        fetch_ts=FIRST_NIGHT,
+        fetch_end_ts=FIRST_NIGHT,
+        window_start=window.start,
+        window_end=window.end,
+        extended_hours=window.extended_hours,
+    )
+
+    selected = bars.select_session_rows(built, window)
+
+    assert len(selected) == len(built), "a regular session's selection dropped a candle"
+    span = bars.check_bar_span(built, selected, window)
+    at_close = datetime.fromisoformat(stray) == CLOSE_ET
+    assert span.covers is (not at_close)
+    assert span.requested == 390.0
+
+
+def test_the_minute_window_carries_the_regular_close_and_the_daily_one_none():
+    """The window builder reads the regular close off the bounds for ``1m`` only.
+
+    The request still asks for the early close: the regular close rides the window and is
+    never sent.
+    """
+    bounds = SessionClock(ManualClock(FIRST_NIGHT), _early_close_calendar()).bounds(SESSION)
+
+    minute = bar_window(MINUTE_FREQ, bounds)
+    assert (minute.start, minute.end) == (OPEN_ET, EARLY_CLOSE_ET)
+    assert minute.regular_close == REGULAR_CLOSE_ET
+    assert minute.reply_end == REGULAR_CLOSE_ET
+    daily = bar_window(DAILY_FREQ, bounds)
+    assert daily.regular_close is None
+    assert daily.reply_end == daily.end
+
+
 def test_a_daily_response_reaching_outside_the_bracket_is_refused(fixture_lake: FixtureLake):
     """#280 test 19 on the daily side, which is the half the ends comparison cannot reach.
 

@@ -18,6 +18,10 @@ Definitions used throughout the doc and here.
 
 - The equity *session close* is the closing-auction moment, 16:00 on regular days
   and 13:00 on the early-close days. It comes straight from the calendar.
+- The *regular close* is the close a session would have on the exchange's ordinary
+  schedule, 16:00. On a regular day it is the session close, and on an early close it
+  is later. A vendor that clips a reply to regular hours clips it here rather than at
+  the early close, which marketlake #1052 measured on 2026-11-27.
 - The *option close* trails it by a fixed 15 minutes for these ETFs. So it is 16:15
   on regular days and 13:15 on early closes. It is a duration past the session
   close, never a wall-clock literal.
@@ -77,6 +81,14 @@ class Calendar(Protocol):
         """The equity close (the auction moment), timezone-aware."""
         ...
 
+    def regular_close(self, day: date) -> datetime:
+        """The close ``day`` would have on the regular schedule, timezone-aware.
+
+        It equals ``session_close`` on a regular session and is later on an early close.
+        Raises ``NotASession`` off a session.
+        """
+        ...
+
     def option_close(self, day: date) -> datetime:
         """The option close: the equity close plus the fixed option-close offset."""
         ...
@@ -124,6 +136,22 @@ class ExchangeCalendar:
     def session_close(self, day: date) -> datetime:
         session = self._require_session(day)
         return self._cal.session_close(session).tz_convert(_MARKET_TZ).to_pydatetime()
+
+    def regular_close(self, day: date) -> datetime:
+        # ``close_times`` is the regular schedule's close, as dated entries in start order, and
+        # an early close is an exception layered over it, so it is read from here rather than
+        # from ``session_close``. The entry in force on ``day`` is the last one starting on or
+        # before it. ``close_offset`` is the days between the session and its close.
+        session = self._require_session(day)
+        at = None
+        for start, close_time in self._cal.close_times:
+            if start is None or pd.Timestamp(start) <= session:
+                at = close_time
+        if at is None:
+            raise NotASession(day)
+        closes_on = day + timedelta(days=self._cal.close_offset)
+        local = datetime.combine(closes_on, at, tzinfo=ZoneInfo(str(self._cal.tz)))
+        return local.astimezone(MARKET_TZ)
 
     def option_close(self, day: date) -> datetime:
         return self.session_close(day) + OPTION_CLOSE_OFFSET

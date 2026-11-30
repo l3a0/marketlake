@@ -27,11 +27,17 @@ from lake.calendar import MARKET_TZ, OPTION_CLOSE_OFFSET, NotASession
 
 @dataclass(frozen=True)
 class SessionTimes:
-    """The open and close a test assigns to one session."""
+    """The open and close a test assigns to one session.
+
+    ``regular_close`` is the close the regular schedule would give the session. A test that
+    leaves it out gets ``close``, so a declared early close tolerates no trailing stretch
+    unless the test states where the regular schedule closes.
+    """
 
     open: datetime
     close: datetime
     early_close: bool = False
+    regular_close: datetime | None = None
 
 
 class FakeCalendar:
@@ -58,6 +64,10 @@ class FakeCalendar:
 
     def session_close(self, day: date) -> datetime:
         return self._require(day).close
+
+    def regular_close(self, day: date) -> datetime:
+        session = self._require(day)
+        return session.close if session.regular_close is None else session.regular_close
 
     def option_close(self, day: date) -> datetime:
         return self._require(day).close + OPTION_CLOSE_OFFSET

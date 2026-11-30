@@ -43,7 +43,10 @@ def calendar() -> FakeCalendar:
         {
             REGULAR: SessionTimes(open=et(REGULAR, 9, 30), close=et(REGULAR, 16, 0)),
             EARLY_CLOSE: SessionTimes(
-                open=et(EARLY_CLOSE, 9, 30), close=et(EARLY_CLOSE, 13, 0), early_close=True
+                open=et(EARLY_CLOSE, 9, 30),
+                close=et(EARLY_CLOSE, 13, 0),
+                early_close=True,
+                regular_close=et(EARLY_CLOSE, 16, 0),
             ),
             WINTER: SessionTimes(open=et(WINTER, 9, 30), close=et(WINTER, 16, 0)),
         }
@@ -96,6 +99,7 @@ def test_bounds_reports_every_session_moment(calendar: FakeCalendar):
     assert b.option_close_deadline == et(REGULAR, 16, 20)  # close+5
     assert b.compaction == et(REGULAR, 16, 30)  # close+15
     assert b.early_close is False
+    assert b.regular_close == et(REGULAR, 16, 0)
 
 
 def test_bounds_on_an_early_close_is_short(calendar: FakeCalendar):
@@ -105,6 +109,7 @@ def test_bounds_on_an_early_close_is_short(calendar: FakeCalendar):
     assert b.option_close_deadline == et(EARLY_CLOSE, 13, 20)
     assert b.compaction == et(EARLY_CLOSE, 13, 30)
     assert b.early_close is True
+    assert b.regular_close == et(EARLY_CLOSE, 16, 0), "the regular close is the calendar's"
 
 
 def test_bounds_refuses_a_non_session(calendar: FakeCalendar):

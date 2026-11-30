@@ -196,6 +196,7 @@ def _bounds(day: date, open_h: int, open_m: int, close_h: int, close_m: int, ear
         option_close_deadline=option_close + OPTION_CLOSE_GUARD,
         compaction=option_close + COMPACTION_DELAY,
         early_close=early,
+        regular_close=equity_close,
     )
 
 

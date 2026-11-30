@@ -5,7 +5,7 @@ time is allowed."""
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -47,6 +47,25 @@ def test_real_early_close_is_short(real: ExchangeCalendar):
     assert (option_close.hour, option_close.minute) == (13, 15)
 
 
+def test_real_regular_close_is_the_session_close_on_a_regular_day(real: ExchangeCalendar):
+    """The regular schedule's close, which is the equity close when nothing shortens the day."""
+    assert real.regular_close(REGULAR) == real.session_close(REGULAR)
+    closed = real.regular_close(REGULAR)
+    assert (closed.hour, closed.minute) == (16, 0)
+    assert closed.utcoffset() == timedelta(hours=-4)
+
+
+def test_real_regular_close_stays_at_four_on_an_early_close(real: ExchangeCalendar):
+    """Marketlake #1052: the vendor clips a minute reply here, not at the early close.
+
+    2026-11-27 is in standard time, so the regular close is 21:00 UTC and the early close 18:00.
+    """
+    closed = real.regular_close(EARLY_CLOSE)
+    assert (closed.hour, closed.minute) == (16, 0)
+    assert closed == datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+    assert real.session_close(EARLY_CLOSE) == datetime(2026, 11, 27, 18, 0, tzinfo=UTC)
+
+
 @pytest.mark.parametrize("day", [GOOD_FRIDAY, CHRISTMAS, WEEKEND])
 def test_real_non_sessions(real: ExchangeCalendar, day: date):
     assert real.is_session(day) is False
@@ -55,6 +74,8 @@ def test_real_non_sessions(real: ExchangeCalendar, day: date):
         real.session_open(day)
     with pytest.raises(NotASession):
         real.option_close(day)
+    with pytest.raises(NotASession):
+        real.regular_close(day)
 
 
 def test_real_calendar_satisfies_the_protocol(real: ExchangeCalendar):
