@@ -1598,6 +1598,31 @@ def test_an_early_close_still_refuses_a_candle_outside_the_regular_hours(
     assert held.finding.against == 210.0, "minutes requested, open to the early close"
 
 
+@pytest.mark.parametrize(
+    "stray",
+    [
+        "2026-09-11T15:59:00-04:00",  # the session before's last minute
+        "2026-09-15T09:30:00-04:00",  # the session after's first minute
+    ],
+)
+def test_an_early_close_refuses_a_candle_from_another_session(
+    fixture_lake: FixtureLake, stray: str
+):
+    """A candle from a neighbouring session never reaches the selection, so the ends rule cannot
+    see it. Only the bounds check does, and it still refuses the fetch.
+    """
+    root = _lake(fixture_lake)
+    reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET) + [
+        _candle_at(datetime.fromisoformat(stray))
+    ]
+
+    result = _early_close_run(root, reply)
+
+    assert result.landed == ()
+    (held,) = result.held
+    assert held.finding.check == CHECK_BAR_SPAN
+
+
 def test_an_early_close_reply_missing_its_last_minute_is_still_refused(fixture_lake: FixtureLake):
     """Dropping the trailing hours does not stand in for the 12:59 candle the ends rule wants.
 
