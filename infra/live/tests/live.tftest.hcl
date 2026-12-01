@@ -36,11 +36,12 @@ mock_provider "aws" {
 # The address is from TEST-NET-3, a range reserved for documentation, and the key is not
 # a key.
 variables {
-  backup_bucket  = "example-lake-backup"
-  billing_bucket = "example-billing"
-  adopt_existing = false
-  owner_ssh_cidr = "203.0.113.7/32"
-  ssh_public_key = "ssh-ed25519 AAAAexamplenotakey"
+  backup_bucket   = "example-lake-backup"
+  billing_bucket  = "example-billing"
+  adopt_existing  = false
+  owner_ssh_cidr  = "203.0.113.7/32"
+  ssh_public_key  = "ssh-ed25519 AAAAexamplenotakey"
+  runtime_readers = {}
 }
 
 run "instance_s3_write_half_is_on_by_default" {
@@ -1305,4 +1306,299 @@ run "billing_arns_follow_the_callers_account" {
     ]
     error_message = "The billing view or the bucket policy's condition does not name the caller's account."
   }
+}
+
+# -- the runtime's read of the bucket (#1051) ------------------------------------------
+
+# The accounts 111111111111 and 222222222222 stand in for the runtime's, and the
+# mocked caller is 000000000000, so a statement naming this account would show.
+run "no_runtime_reader_declares_no_bucket_policy" {
+  command = plan
+
+  assert {
+    condition     = length(aws_s3_bucket_policy.backup) == 0
+    error_message = "An empty runtime_readers declares a backup bucket policy, which S3 refuses with no statement."
+  }
+}
+
+run "runtime_read_policy_is_exactly_the_three_reads" {
+  command = plan
+
+  variables {
+    runtime_readers = {
+      shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-data"
+      paper  = "arn:aws:iam::222222222222:role/workers/ithildin-paper-data"
+    }
+  }
+
+  assert {
+    condition     = aws_s3_bucket_policy.backup[0].bucket == aws_s3_bucket.backup.id
+    error_message = "The runtime's read policy is not on the backup bucket."
+  }
+
+  # The ARNs name the runtime's accounts, which stay off GitHub.
+  assert {
+    condition     = issensitive(var.runtime_readers)
+    error_message = "runtime_readers is not sensitive, so a plan could print a runtime account."
+  }
+
+  # A map iterates in key order, so paper's statements come first. Each role's account
+  # is the principal, and the role's full ARN, path included, is the condition.
+  assert {
+    condition = nonsensitive(jsondecode(aws_s3_bucket_policy.backup[0].policy)) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid       = "PaperDataWorkerRead"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::222222222222:root" }
+          Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource = [
+            "arn:aws:s3:::example-lake-backup/lake/chains/*",
+            "arn:aws:s3:::example-lake-backup/lake/quotes/*",
+            "arn:aws:s3:::example-lake-backup/lake/bars/*",
+            "arn:aws:s3:::example-lake-backup/lake/manifest.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/quarantine.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/actions/corporate_actions.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/reference/*",
+            "arn:aws:s3:::example-lake-backup/lake-live/journal/*",
+          ]
+          Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::222222222222:role/workers/ithildin-paper-data" } }
+        },
+        {
+          Sid       = "PaperDataWorkerList"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::222222222222:root" }
+          Action    = ["s3:ListBucket"]
+          Resource  = "arn:aws:s3:::example-lake-backup"
+          Condition = {
+            ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::222222222222:role/workers/ithildin-paper-data" }
+            StringLike = { "s3:prefix" = [
+              "lake/chains/*",
+              "lake/quotes/*",
+              "lake/bars/*",
+              "lake/manifest.jsonl",
+              "lake/quarantine.jsonl",
+              "lake/actions/corporate_actions.jsonl",
+              "lake/reference/*",
+              "lake-live/journal/*",
+            ] }
+          }
+        },
+        {
+          Sid       = "ShadowDataWorkerRead"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::111111111111:root" }
+          Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource = [
+            "arn:aws:s3:::example-lake-backup/lake/chains/*",
+            "arn:aws:s3:::example-lake-backup/lake/quotes/*",
+            "arn:aws:s3:::example-lake-backup/lake/bars/*",
+            "arn:aws:s3:::example-lake-backup/lake/manifest.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/quarantine.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/actions/corporate_actions.jsonl",
+            "arn:aws:s3:::example-lake-backup/lake/reference/*",
+            "arn:aws:s3:::example-lake-backup/lake-live/journal/*",
+          ]
+          Condition = { ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/ithildin-shadow-data" } }
+        },
+        {
+          Sid       = "ShadowDataWorkerList"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::111111111111:root" }
+          Action    = ["s3:ListBucket"]
+          Resource  = "arn:aws:s3:::example-lake-backup"
+          Condition = {
+            ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:role/ithildin-shadow-data" }
+            StringLike = { "s3:prefix" = [
+              "lake/chains/*",
+              "lake/quotes/*",
+              "lake/bars/*",
+              "lake/manifest.jsonl",
+              "lake/quarantine.jsonl",
+              "lake/actions/corporate_actions.jsonl",
+              "lake/reference/*",
+              "lake-live/journal/*",
+            ] }
+          }
+        },
+      ]
+    }
+    error_message = "The runtime's read policy is not exactly a read and a list statement per environment over the lake's reader keys."
+  }
+
+  # The exact compare above already holds these. They say why in terms a reader of a
+  # failure can act on: no write, delete or policy action, no Deny that would reach the
+  # VM's upload or the backup role, and no statement naming this account.
+  assert {
+    condition = (
+      toset(flatten([for s in nonsensitive(jsondecode(aws_s3_bucket_policy.backup[0].policy)).Statement : s.Action]))
+      == toset(["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket"])
+    )
+    error_message = "The runtime's read policy grants an action other than s3:GetObject, s3:GetObjectVersion and s3:ListBucket."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in nonsensitive(jsondecode(aws_s3_bucket_policy.backup[0].policy)).Statement :
+      s.Effect == "Allow" && !strcontains(s.Principal.AWS, "000000000000")
+    ])
+    error_message = "The runtime's read policy holds a Deny, or names this account, either of which would change what the VM and the backup role may do."
+  }
+}
+
+run "runtime_read_policy_follows_the_bucket_variable" {
+  command = plan
+
+  variables {
+    backup_bucket   = "other-lake-backup"
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-data" }
+  }
+
+  assert {
+    condition = [for s in nonsensitive(jsondecode(aws_s3_bucket_policy.backup[0].policy)).Statement : s.Resource] == [
+      [for key in ["lake/chains/*", "lake/quotes/*", "lake/bars/*", "lake/manifest.jsonl", "lake/quarantine.jsonl", "lake/actions/corporate_actions.jsonl", "lake/reference/*", "lake-live/journal/*"] : "arn:aws:s3:::other-lake-backup/${key}"],
+      "arn:aws:s3:::other-lake-backup",
+    ]
+    error_message = "The runtime's read policy does not name the bucket backup_bucket names."
+  }
+}
+
+# The mocked caller's own account, 000000000000, is refused, so the policy cannot become a
+# second route for this account's roles.
+run "a_role_in_this_account_fails_the_precondition" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::000000000000:role/marketlake-deploy" }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.backup]
+}
+
+# Live waits on #985, and the runtime's test environment reads no lake.
+run "a_live_reader_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { live = "arn:aws:iam::111111111111:role/ithildin-live-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_test_reader_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { test = "arn:aws:iam::111111111111:role/ithildin-test-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_user_arn_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:user/someone" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "an_account_root_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:root" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_short_account_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws:iam::11111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+# ArnEquals, like ArnLike, reads * and ? as wildcards, so either would grant every role
+# in the account.
+run "a_wildcard_role_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:role/*" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_single_character_wildcard_role_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-dat?" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_thirteen_digit_account_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws:iam::1111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_role_arn_with_a_leading_space_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = " arn:aws:iam::111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_role_arn_in_another_partition_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws-cn:iam::111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+# One good entry does not carry a bad one.
+run "one_bad_entry_beside_a_good_one_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = {
+      shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-data"
+      paper  = "arn:aws:iam::222222222222:user/someone"
+    }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_role_arn_with_a_trailing_space_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws:iam::111111111111:role/ithildin-paper-data " }
+  }
+
+  expect_failures = [var.runtime_readers]
 }

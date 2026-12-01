@@ -1,6 +1,7 @@
 # The backup bucket, adopted rather than recreated. Each piece carries prevent_destroy,
 # and the infrastructure price in docs/design.md's Tradeoffs names which deletions IAM
-# still allows.
+# still allows. The runtime's read policy at the end is the exception: it is created
+# rather than adopted, and carries none.
 
 import {
   for_each = var.adopt_existing ? toset([var.backup_bucket]) : toset([])
@@ -166,4 +167,87 @@ resource "aws_s3_bucket_lifecycle_configuration" "backup" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# The read each ithildin-runtime environment's data worker holds on the bucket (#1051).
+# The runtime's 07-deployment.md, under "Who can read marketlake's bucket", asks for
+# s3:GetObject, s3:GetObjectVersion and s3:ListBucket limited to the keys below, and
+# README.md's "Read the bucket from another AWS account" publishes what is granted.
+#
+# Each statement names the environment's account as its principal and limits it to the
+# data worker role with aws:PrincipalArn. Naming the role itself would make S3 refuse the
+# whole policy while the role does not exist, and S3 stores a named role by its unique
+# id, so a role recreated under the same name would lose the read. The prefix condition
+# sits in a statement of its own, because a GetObject request carries no s3:prefix and
+# the condition would refuse it.
+#
+# Every statement allows, and none names this account, so the instance role and the
+# backup role keep exactly the reads and the put their own policies grant. An empty map
+# declares no policy, and removing the last reader deletes it, so it carries no
+# prevent_destroy.
+#
+# The apply role holds no s3:PutBucketPolicy or s3:DeleteBucketPolicy on this bucket.
+# Inside one account a bucket policy's Allow is enough on its own, so a policy CI could
+# write could grant any role here, the plan role every branch assumes included, a delete
+# or a versioning change. So the owner applies this policy from the laptop, as with the
+# bucket's versioning. A CI apply whose plan would change it fails on this resource and
+# leaves the policy as it was. infra/README.md's "The runtime's read of the bucket" gives
+# the steps.
+locals {
+  # Object keys, relative to the bucket. The sealed partitions, the manifest, every file
+  # lake.paths.is_reader_file names, and the live segments, which the live upload writes
+  # under lake-live/journal/ alone. Nothing under lake/journal/ or lake/reports/.
+  runtime_read_keys = [
+    "lake/chains/*",
+    "lake/quotes/*",
+    "lake/bars/*",
+    "lake/manifest.jsonl",
+    "lake/quarantine.jsonl",
+    "lake/actions/corporate_actions.jsonl",
+    "lake/reference/*",
+    "lake-live/journal/*",
+  ]
+}
+
+resource "aws_s3_bucket_policy" "backup" {
+  # The length alone, so the plan reveals how many readers there are and nothing else.
+  count = nonsensitive(length(var.runtime_readers)) > 0 ? 1 : 0
+
+  bucket = aws_s3_bucket.backup.id
+
+  # A role in this account would gain a read the identity policies never gave it, and
+  # this account's roles take their reads from iam.tf alone. The message names no value.
+  lifecycle {
+    precondition {
+      condition     = alltrue([for role in values(var.runtime_readers) : split(":", role)[4] != local.account_id])
+      error_message = "runtime_readers names a role in this account, which reads the bucket through iam.tf instead."
+    }
+  }
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = flatten([
+      for environment, role in var.runtime_readers : [
+        {
+          Sid       = "${title(environment)}DataWorkerRead"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::${split(":", role)[4]}:root" }
+          Action    = ["s3:GetObject", "s3:GetObjectVersion"]
+          Resource  = [for key in local.runtime_read_keys : "arn:aws:s3:::${var.backup_bucket}/${key}"]
+          Condition = { ArnEquals = { "aws:PrincipalArn" = role } }
+        },
+        {
+          Sid       = "${title(environment)}DataWorkerList"
+          Effect    = "Allow"
+          Principal = { AWS = "arn:aws:iam::${split(":", role)[4]}:root" }
+          Action    = ["s3:ListBucket"]
+          Resource  = "arn:aws:s3:::${var.backup_bucket}"
+          Condition = {
+            ArnEquals  = { "aws:PrincipalArn" = role }
+            StringLike = { "s3:prefix" = local.runtime_read_keys }
+          }
+        },
+      ]
+    ])
+  })
 }

@@ -22,7 +22,8 @@ manages, called its state, and both states sit in one S3 bucket under separate k
    and only EventBridge Scheduler, for a schedule in the account's `default` group, may
    assume it ([#867](https://github.com/l3a0/marketlake/issues/867)). CI cannot apply the
    configuration that creates them, so the owner applies this one from the laptop.
-2. `infra/live/` holds the backup bucket, the instance role `marketlake-instance` with its
+2. `infra/live/` holds the backup bucket and its policy, which lets each ithildin-runtime
+   environment's data worker read the lake, the instance role `marketlake-instance` with its
    read of the bucket and the config parameters, the laptop's one IAM user,
    `marketlake-command` ([#737](https://github.com/l3a0/marketlake/issues/737)), the
    hosted VM with its security group, key pair and lake volume, the SSM document
@@ -39,10 +40,10 @@ manages, called its state, and both states sit in one S3 bucket under separate k
    also replace the VM, as [The hosted VM](#the-hosted-vm) says.
 
 The laptop also applies any change the apply role may not make, such as the backup
-bucket's versioning or a role's trust policy. A trust policy says who may assume the
+bucket's versioning or its policy, or a role's trust policy. A trust policy says who may assume the
 role, that is, take on its permissions.
 
-This repository is public, so every value below appears as a placeholder. Five values
+This repository is public, so every value below appears as a placeholder. Six values
 stay out of every tracked file, every issue and every comment.
 
 1. The account id, which step 2 prints and no command below needs.
@@ -53,6 +54,11 @@ stay out of every tracked file, every issue and every comment.
    ([#912](https://github.com/l3a0/marketlake/issues/912)).
 5. The owner's home address, which may SSH to the VM. The commands below read it from
    the network and never print it.
+6. `<shadow-role-arn>` and `<paper-role-arn>`, the ithildin-runtime data worker roles
+   that may read the bucket, whose ARNs name the runtime's accounts
+   ([#1051](https://github.com/l3a0/marketlake/issues/1051)). Like the owner's address,
+   they stay readable to the plan role, whose `ReadOnlyAccess` reads the bucket's policy,
+   so an edited workflow on a branch could print them.
 
 The rest are read when they are needed.
 
@@ -256,6 +262,10 @@ billing_bucket = "<billing-bucket>"
 EOF
 ```
 
+[#1051](https://github.com/l3a0/marketlake/issues/1051) added `runtime_readers`, which
+holds the same map as the `RUNTIME_READERS` secret, and
+[The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) writes it.
+
 Since [#686](https://github.com/l3a0/marketlake/issues/686) added the VM, the file needs
 two more lines, which [Add the VM's two lines to `live.tfvars`](#add-the-vms-two-lines-to-livetfvars)
 writes.
@@ -434,7 +444,7 @@ its commands.
 ### 9. Set the secrets and the variables
 
 Nothing tracked names the account, the buckets, the owner's address or the VM's key, so
-the workflow reads them from seven settings.
+the workflow reads them from eight settings.
 
 1. The secret `AWS_APPLY_ROLE_ARN`, the apply role's ARN, the identifier AWS gives each
    resource. It sits on the `infra` environment, so the apply job can read it only after
@@ -447,13 +457,16 @@ the workflow reads them from seven settings.
    SSH to the VM, on the repository.
 7. The variable `SSH_PUBLIC_KEY`, the public half of the VM's SSH key, on the
    repository.
+8. The secret `RUNTIME_READERS`, the data worker role of each ithildin-runtime environment
+   that may read the bucket, on the repository. `{}` names none.
 
-The last two arrived with the VM in [#686](https://github.com/l3a0/marketlake/issues/686),
-and `BILLING_BUCKET` with the cost and usage export in
-[#912](https://github.com/l3a0/marketlake/issues/912), all after the recorded run. Every
+`OWNER_SSH_CIDR` and `SSH_PUBLIC_KEY` arrived with the VM in [#686](https://github.com/l3a0/marketlake/issues/686),
+`BILLING_BUCKET` with the cost and usage export in
+[#912](https://github.com/l3a0/marketlake/issues/912), and `RUNTIME_READERS` with the
+runtime's read in [#1051](https://github.com/l3a0/marketlake/issues/1051), all after the recorded run. Every
 setting but the first sits on the repository, because the pull request's `plan` job runs
 in no environment and reads only repository values. The plan and the apply both refuse
-an empty `BILLING_BUCKET`, so every infra run fails until it exists.
+an empty `BILLING_BUCKET` or `RUNTIME_READERS`, so every infra run fails until both exist.
 
 Each command below takes its value from AWS or from a placeholder, so no value lands in a
 tracked file.
@@ -476,6 +489,13 @@ printf '%s' "<backup-bucket>" | gh secret set BACKUP_BUCKET --repo l3a0/marketla
 
 ```bash
 printf '%s' "<billing-bucket>" | gh secret set BILLING_BUCKET --repo l3a0/marketlake
+```
+
+`RUNTIME_READERS` starts as `{}`, and
+[The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) says how to add a reader.
+
+```bash
+printf '%s' '{}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
 ```
 
 The owner's address comes from AWS's address echo service, which answers with the
@@ -509,13 +529,14 @@ variable `infra.yml` names.
 grep -oE '(secrets|vars)\.[A-Z_]+' "$HOME/marketlake-infra-<n>/.github/workflows/infra.yml" | sort -u
 ```
 
-The repository's secrets should include the five repository-scoped names.
+The repository's secrets should include the six repository-scoped names.
 
 1. `AWS_PLAN_ROLE_ARN`
 2. `TF_STATE_BUCKET`
 3. `BACKUP_BUCKET`
 4. `BILLING_BUCKET`
 5. `OWNER_SSH_CIDR`
+6. `RUNTIME_READERS`
 
 ```bash
 gh secret list --repo l3a0/marketlake
@@ -688,7 +709,12 @@ apply between 09:25 and 16:15 ET on a session day, the window
 sets for CI's apply.
 
 Once `infra/live/` describes the VM, a laptop plan also needs the two lines in
-[Add the VM's two lines to `live.tfvars`](#add-the-vms-two-lines-to-livetfvars).
+[Add the VM's two lines to `live.tfvars`](#add-the-vms-two-lines-to-livetfvars), and
+since [#1051](https://github.com/l3a0/marketlake/issues/1051) the `runtime_readers` line
+that [The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) writes. A laptop
+plan compares that line with the policy last applied. A plan that shows
+`aws_s3_bucket_policy.backup` created, changed or destroyed applies the line's map, so
+apply it only when the line holds the readers intended, and set the secret to match.
 
 Create a worktree at `main`'s head, from the main checkout.
 
@@ -735,7 +761,9 @@ git worktree remove "$HOME/marketlake-infra-main"
 
 A change made in the console shows up as a difference in the next plan. Adopt it into
 code or revert it. A manual run of `infra.yml` from `main` reverts it behind the same
-approval, with no code change.
+approval, with no code change. The backup bucket's versioning and its policy are the
+exceptions, because the apply role cannot write either, so only a laptop apply reverts
+them.
 
 A green apply that turns out wrong is undone by a revert pull request, applied like any
 other change, with the same review and the same approval window. A revert not approved
@@ -3193,6 +3221,152 @@ plan wants to replace it, which `prevent_destroy` refuses. Read the export whole
 `get-export` command above, add each key it returns to `table_configurations` with the
 value AWS returned, and open a pull request. Nothing is lost, because the export never
 left AWS.
+
+## The runtime's read of the bucket
+
+Each ithildin-runtime environment's data worker reads the lake from its own AWS account, so
+the bucket's policy names that worker's role
+([#1051](https://github.com/l3a0/marketlake/issues/1051)). The README's
+[Read the bucket from another AWS account](../README.md#read-the-bucket-from-another-aws-account)
+says what a reader may read, and `infra/live/bucket.tf` declares it. The role ARNs name the
+runtime's accounts, so they live in the `RUNTIME_READERS` secret rather than in a tracked file.
+The secret holds a JSON object from environment to role ARN, and only `shadow` and `paper`
+are accepted. `{}` declares no policy.
+
+### Why the laptop applies the policy
+
+A bucket policy can grant any role in this account, not only another account's, and
+inside one account its Allow is enough on its own. A policy CI could write could therefore
+grant the plan role, which every unreviewed branch assumes, a delete or a versioning change.
+So the apply role holds no `s3:PutBucketPolicy` or `s3:DeleteBucketPolicy` on the backup
+bucket, and the owner applies the policy from the laptop, as with the bucket's versioning.
+CI still plans it from the secret, so the secret, the laptop's `live.tfvars` line and the
+applied policy hold one map. While they differ, a CI apply plans a change to
+`aws_s3_bucket_policy.backup` and fails on `s3:PutBucketPolicy`, leaving the policy as it
+was, though the plan's other changes still apply.
+
+Three guards remain.
+
+1. The owner's admin session stands between a session on the laptop and the policy, as it
+   already does for the bucket's versioning.
+2. The deny list in `.claude/settings.json`, new with this change, refuses a session the
+   commands that write the bucket's policy, versioning, lifecycle, public access block,
+   ACL, ownership or Object Lock, and those that delete or move objects or remove the
+   bucket. It also refuses the IAM writes that would grant a role the same reach, deleting
+   a volume, and `tofu apply`, `tofu destroy` and `tofu state push`. It reads command text,
+   so a command built another way gets past it. So does the `aws-mcp` server's
+   `run_script` tool, which calls AWS with the same login, and which the owner chose to
+   keep allowed. It leaves the admin
+   profile's reads and the VM's start to the skills that use them, `reauth-vm` and
+   `open-vm-dashboard`.
+3. An approved apply can still recreate the instance role with any trust and policy, which
+   the design's infrastructure prices name, so the review and the approval guard that.
+
+### The owner's steps, in order
+
+The commands that name the backup bucket read its name from the laptop's `live.tfvars`, so
+each runs as written and the name never reaches the screen.
+
+Each apply below follows the rules for every infra apply: apply or approve outside 09:25 to
+16:15 ET on a session day, as
+[Replace the instance, and the approval window](#replace-the-instance-and-the-approval-window)
+says, and start a stopped VM first, as [Start a stopped instance](#start-a-stopped-instance)
+says. A changed secret also leaves the next CI apply for the owner rather than a session,
+under `CLAUDE.md`'s "Deployment approvals".
+
+1. Check that the bucket has no policy set by hand, because the first apply that declares
+   one replaces the whole policy. The command should answer `NoSuchBucketPolicy`. If it
+   prints a policy, stop and fold that policy into `infra/live/bucket.tf` first.
+
+   ```bash
+   aws s3api get-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1
+   ```
+
+2. Set `RUNTIME_READERS` to `{}`, as step 9 of the first run shows, and give
+   `live.tfvars` the same line. Until the secret exists every plan and apply fails at the
+   empty-secret check, including the pull request's own plan. Without the line a laptop
+   plan stops and asks for the value. Run the append once.
+
+   ```bash
+   printf 'runtime_readers = %s\n' '{}' >> ~/.config/marketlake/infra/live.tfvars
+   ```
+
+3. Merge, and approve the push's infra apply. It changes nothing while the map is empty.
+4. Once an environment's account exists and its data worker role's ARN is known, edit the
+   `runtime_readers` line in `~/.config/marketlake/infra/live.tfvars` to hold the map.
+   Name every reader each time. With only shadow's account in place, the line reads
+   `runtime_readers = {"shadow":"<shadow-role-arn>"}`, and with both it names both.
+5. Put the same map in the secret first, so a CI apply that runs before the laptop's fails
+   on a policy the secret already intends, and the remedy is to finish step 6. With only
+   shadow, the command is this one.
+
+   ```bash
+   printf '%s' '{"shadow":"<shadow-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
+   ```
+
+6. Plan and apply `infra/live/` from the laptop at `main`'s head, as
+   [Apply `infra/live/` from the laptop](#apply-infralive-from-the-laptop) says. The plan
+   should show `aws_s3_bucket_policy.backup` created or updated and nothing else. If it
+   shows anything else, stop and find out why before applying.
+7. Check that the applied policy grants what was intended. The plan summary prints no
+   values, so this read, in the owner's terminal only, is what shows who may read and how.
+
+   ```bash
+   aws s3api get-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1 --query Policy --output text | jq '.Statement[] | {Sid, Principal, Action, Condition}'
+   ```
+
+A role that does not exist yet is not an error, because the statements name the account and
+match the role by its ARN. The runtime's drill of its three reads is what notices a grant
+that went missing.
+
+### When a run fails on the readers
+
+While the secret holds a value OpenTofu refuses, every Infra run fails, a revert's and a
+replacement's included, so set it again before anything else. None of these errors prints
+a value.
+
+- "runtime_readers takes only the keys shadow and paper." or "Each runtime_readers value
+  must be an IAM role ARN" means a key or an ARN is wrong.
+- An error on `<value for var.runtime_readers>` followed by "is not set" means the secret
+  does not parse.
+- "Invalid value for input variable" or "Unsuitable value for var.runtime_readers" with
+  "map of string required" or "string required" means the secret parses but is not an
+  object whose values are strings.
+- An AccessDenied on `s3:PutBucketPolicy` or `s3:DeleteBucketPolicy` in a CI apply means
+  the applied policy differs from the secret. Decide which map is intended first. If the
+  secret changed in step 5 and the laptop apply has not run, finish step 6. If step 7's
+  read shows a statement other than each reader's `DataWorkerRead` and `DataWorkerList`,
+  someone edited the policy by hand, and a laptop apply from `main`'s head overwrites it.
+- "Invalid principal in policy" at the laptop apply means an ARN names an account that does
+  not exist. S3 keeps the policy it had. Take that environment out of the line and the
+  secret.
+- "runtime_readers names a role in this account" means an ARN names a role here, which
+  reads the bucket through its own policy instead.
+
+A secret cannot be read back. The applied map is in the bucket's policy, which step 7 prints.
+
+### Remove a reader, or take the change back
+
+1. To remove a reader, set the secret and the `live.tfvars` line to the map without it, or
+   to `{}`, then apply from the laptop as in step 6. An empty map deletes the policy.
+2. To cut a reader off during a session, when the approval window forbids an apply, set
+   the secret and the `live.tfvars` line first, then delete the policy from an admin
+   session. This removes every reader's grant, not only the one cut off, so a remaining
+   reader halts until the laptop applies the line, after 16:15 ET. Tell the runtime's owner
+   which environments will halt. Nothing in capture or the upload reads the bucket's
+   policy, so this is safe while the VM runs.
+
+   ```bash
+   aws s3api delete-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1
+   ```
+
+3. To revert this change, set the secret and the line to `{}` and apply from the laptop
+   first, so no policy is left, then merge the revert. After the merge, delete the
+   `runtime_readers` line from `live.tfvars` and the secret.
+
+   ```bash
+   gh secret delete RUNTIME_READERS --repo l3a0/marketlake
+   ```
 
 ## Bootstrap changes already known
 

@@ -129,10 +129,11 @@ jobs:
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
           BILLING_BUCKET: ${{ secrets.BILLING_BUCKET }}
           OWNER_SSH_CIDR: ${{ secrets.OWNER_SSH_CIDR }}
+          RUNTIME_READERS: ${{ secrets.RUNTIME_READERS }}
           SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
         run: |
           missing=0
-          for name in AWS_PLAN_ROLE_ARN TF_STATE_BUCKET BACKUP_BUCKET BILLING_BUCKET OWNER_SSH_CIDR SSH_PUBLIC_KEY; do
+          for name in AWS_PLAN_ROLE_ARN TF_STATE_BUCKET BACKUP_BUCKET BILLING_BUCKET OWNER_SSH_CIDR RUNTIME_READERS SSH_PUBLIC_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::$name is empty. infra/README.md says where to set it."
               missing=1
@@ -165,6 +166,7 @@ jobs:
           TF_VAR_backup_bucket: ${{ secrets.BACKUP_BUCKET }}
           TF_VAR_billing_bucket: ${{ secrets.BILLING_BUCKET }}
           TF_VAR_owner_ssh_cidr: ${{ secrets.OWNER_SSH_CIDR }}
+          TF_VAR_runtime_readers: ${{ secrets.RUNTIME_READERS }}
           TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
         run: |
           tofu -chdir=infra/live plan -input=false -lock=false \
@@ -201,10 +203,11 @@ jobs:
           BACKUP_BUCKET: ${{ secrets.BACKUP_BUCKET }}
           BILLING_BUCKET: ${{ secrets.BILLING_BUCKET }}
           OWNER_SSH_CIDR: ${{ secrets.OWNER_SSH_CIDR }}
+          RUNTIME_READERS: ${{ secrets.RUNTIME_READERS }}
           SSH_PUBLIC_KEY: ${{ vars.SSH_PUBLIC_KEY }}
         run: |
           missing=0
-          for name in AWS_APPLY_ROLE_ARN TF_STATE_BUCKET BACKUP_BUCKET BILLING_BUCKET OWNER_SSH_CIDR SSH_PUBLIC_KEY; do
+          for name in AWS_APPLY_ROLE_ARN TF_STATE_BUCKET BACKUP_BUCKET BILLING_BUCKET OWNER_SSH_CIDR RUNTIME_READERS SSH_PUBLIC_KEY; do
             if [ -z "${!name}" ]; then
               echo "::error::$name is empty. infra/README.md says where to set it."
               missing=1
@@ -254,6 +257,7 @@ jobs:
           TF_VAR_backup_bucket: ${{ secrets.BACKUP_BUCKET }}
           TF_VAR_billing_bucket: ${{ secrets.BILLING_BUCKET }}
           TF_VAR_owner_ssh_cidr: ${{ secrets.OWNER_SSH_CIDR }}
+          TF_VAR_runtime_readers: ${{ secrets.RUNTIME_READERS }}
           TF_VAR_ssh_public_key: ${{ vars.SSH_PUBLIC_KEY }}
           REPLACE_INSTANCE: ${{ inputs.replace_instance }}
         run: |

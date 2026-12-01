@@ -111,7 +111,7 @@ from typing import Any
 import hcl2
 import pytest
 
-from lake import control_plane, deploy_window
+from lake import control_plane, deploy_window, live_upload, paths
 from lake.calendar import MARKET_TZ
 
 INFRA = Path(__file__).resolve().parents[2] / "infra"
@@ -445,20 +445,108 @@ def test_live_holds_only_known_resource_types() -> None:
     assert types == LIVE_TYPES
 
 
-def test_live_holds_one_bucket_policy_and_one_export() -> None:
+def test_live_holds_two_bucket_policies_and_one_export() -> None:
     """``LIVE_TYPES`` admits a type, not a count, and the exact-compare runs in
-    ``live.tftest.hcl`` read ``aws_s3_bucket_policy.billing`` and
-    ``aws_bcmdataexports_export.cost`` by name. A second bucket policy aimed at the billing
-    bucket would apply under the apply role's ``s3:PutBucketPolicy`` and replace AWS's own
-    policy, and a second export with no ``prevent_destroy`` would apply under
-    ``CreateExport`` on ``export/*``. Neither named run would see either one."""
+    ``live.tftest.hcl`` read ``aws_s3_bucket_policy.billing``, ``aws_s3_bucket_policy.backup``
+    and ``aws_bcmdataexports_export.cost`` by name. A third bucket policy aimed at the
+    billing bucket would apply under the apply role's ``s3:PutBucketPolicy`` and replace
+    AWS's own policy, one aimed at the backup bucket would replace the runtime's read from
+    the owner's laptop, and a second export with no ``prevent_destroy`` would apply under
+    ``CreateExport`` on ``export/*``. No named run would see any of them."""
     addresses = set(_resources("live"))
     for rtype, only in (
-        ("aws_s3_bucket_policy", "billing"),
-        ("aws_bcmdataexports_export", "cost"),
+        ("aws_s3_bucket_policy", {"billing", "backup"}),
+        ("aws_bcmdataexports_export", {"cost"}),
     ):
         declared = {a for a in addresses if a.split(".")[0] == rtype}
-        assert declared == {f"{rtype}.{only}"}, declared
+        assert declared == {f"{rtype}.{name}" for name in only}, declared
+
+
+def test_apply_role_cannot_write_the_backup_bucket_policy() -> None:
+    """Inside one account a bucket policy's Allow is enough on its own, so a policy CI could
+    write could grant any role here, the plan role every unreviewed branch assumes included,
+    a delete or a versioning change on the backup bucket. So the owner applies the runtime's
+    read policy from the laptop, and no Allow in the apply role reaches the bucket's policy
+    (#1051). Matching follows ``test_no_allow_deletes_a_command_role``: IAM reads action
+    names in any case, a wildcard such as ``s3:Put*`` counts, and a ``NotAction``
+    statement grants everything it does not name."""
+    bucket = "arn:aws:s3:::${var.backup_bucket}"
+    for statement in _bootstrap_policy("aws_iam_role_policy.apply")["Statement"]:
+        if statement["Effect"] != "Allow":
+            continue
+        if not any(fnmatch.fnmatchcase(bucket, r) for r in _listed(statement["Resource"])):
+            continue
+        for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy"):
+            if "NotAction" in statement:
+                granted = not any(
+                    fnmatch.fnmatchcase(action.lower(), pattern.lower())
+                    for pattern in _listed(statement["NotAction"])
+                )
+            else:
+                granted = any(
+                    fnmatch.fnmatchcase(action.lower(), pattern.lower())
+                    for pattern in _actions(statement)
+                )
+            assert not granted, f"{statement.get('Sid')} allows {action} on the backup bucket"
+
+
+def test_runtime_read_keys_follow_lake_paths() -> None:
+    """``bucket.tf`` spells the runtime's reader keys out as literals, and ``lake.paths``
+    names the same sets in code. A ledger added to ``is_reader_file``, or a surface renamed,
+    would leave the policy refusing a key the runtime's mirror asks for, and every decision
+    would halt on the 403. S3's ``StringLike`` and a resource ARN's ``*`` both match across
+    ``/``, as ``fnmatch`` does. The lake's own prefix comes from the VM's upload target, the
+    ``marketlake:backup-target`` tag in ``vm.tf``, and the live upload writes under it plus
+    ``LIVE_SUFFIX``."""
+    globs = _locals("live")["runtime_read_keys"]
+    target = _resources("live")["aws_instance.vm"]["tags"]["marketlake:backup-target"]
+    prefix = target.removeprefix("s3://${var.backup_bucket}/")
+    assert prefix and "/" not in prefix, target
+
+    def granted(key: str) -> bool:
+        return any(fnmatch.fnmatchcase(key, glob) for glob in globs)
+
+    granted_rels = (
+        "actions/corporate_actions.jsonl",
+        "quarantine.jsonl",
+        "reference/security_master.parquet",
+        "reference/capture_spans.parquet",
+        "reference/schema_versions.parquet",
+        "reference/split_checkpoint.parquet",
+        "chains/ticker=SPY/date=2026-08-25.parquet",
+        "quotes/ticker=SPY/date=2026-08-25.parquet",
+        "bars/ticker=SPY/freq=1d/date=2026-08-25.parquet",
+        paths.MANIFEST_FILE,
+    )
+    refused_rels = (
+        "journal/date=2026-08-26/surface=quotes/ticker=QQQ/seg-20260826T133000Z-4242.arrows",
+        "reports/close_guard/date=2026-08-25/run.json",
+        paths.TRIMMED_FILE,
+        "actions/other.jsonl",
+        "references/security_master.parquet",
+        "quarantine.jsonl.bak",
+    )
+    for rel in granted_rels:
+        reads = (
+            paths.is_reader_file(rel)
+            or rel == paths.MANIFEST_FILE
+            or paths.parse_partition_rel(rel) is not None
+            or paths.parse_bars_rel(rel) is not None
+        )
+        assert reads, f"{rel} is no longer a key a reader reads, so this test's list is stale"
+        assert granted(f"{prefix}/{rel}"), f"{prefix}/{rel} is a reader's key the policy refuses"
+    for rel in refused_rels:
+        assert not paths.is_reader_file(rel), f"{rel} is now a reader file"
+        assert not granted(f"{prefix}/{rel}"), f"{prefix}/{rel} is granted, and no reader reads it"
+
+    segment = (
+        f"{paths.JOURNAL_DIR}/date=2026-08-26/surface=quotes/ticker=SPY/"
+        "seg-20260826T133000Z-4242.arrows"
+    )
+    assert paths.parse_segment_rel(segment) is not None
+    live = f"{prefix}{live_upload.LIVE_SUFFIX}"
+    assert granted(f"{live}/{segment}"), "the live segments are refused"
+    assert not granted(f"{live}/manifest.jsonl"), "the live prefix is granted beyond its segments"
 
 
 def test_the_export_waits_for_the_billing_bucket_policy() -> None:

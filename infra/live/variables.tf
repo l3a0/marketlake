@@ -26,6 +26,31 @@ variable "billing_bucket" {
   }
 }
 
+variable "runtime_readers" {
+  # Required, with no default, like billing_bucket. A default of {} would let a deleted
+  # secret apply the removal of every grant with nobody reading the plan, because the
+  # approval comes before the apply job plans. {} is set on purpose and declares no
+  # policy. Sensitive, because each ARN names a runtime account. Neither validation
+  # message names a value, and a malformed secret fails to parse with no value shown.
+  # The keys are the runtime environments that read the lake. Its test environment reads
+  # none, and a live grant waits on #985, so either needs a change here. The ARN pattern
+  # refuses * and ?, which ArnEquals would read as wildcards.
+  description = "Each ithildin-runtime environment's data worker role ARN, keyed shadow or paper, which bucket.tf's policy lets read the lake. CI reads it from the RUNTIME_READERS secret."
+  type        = map(string)
+  sensitive   = true
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for environment in keys(var.runtime_readers) : contains(["shadow", "paper"], environment)])
+    error_message = "runtime_readers takes only the keys shadow and paper."
+  }
+
+  validation {
+    condition     = alltrue([for role in values(var.runtime_readers) : can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", role))])
+    error_message = "Each runtime_readers value must be an IAM role ARN, arn:aws:iam::<account>:role/<name>."
+  }
+}
+
 variable "adopt_existing" {
   description = "Import the existing bucket and its settings. The tests set it to false, because an import crashes tofu test."
   type        = bool
