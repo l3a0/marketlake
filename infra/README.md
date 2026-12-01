@@ -3258,6 +3258,9 @@ approval stay the guard on that.
 
 ### The owner's steps, in order
 
+The commands that name the backup bucket read its name from the laptop's `live.tfvars`, so
+each runs as written and the name never reaches the screen.
+
 Each apply below follows the rules for every infra apply: apply or approve outside 09:25 to
 16:15 ET on a session day, as
 [Replace the instance, and the approval window](#replace-the-instance-and-the-approval-window)
@@ -3270,7 +3273,7 @@ under `CLAUDE.md`'s "Deployment approvals".
    prints a policy, stop and fold that policy into `infra/live/bucket.tf` first.
 
    ```bash
-   aws s3api get-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1
+   aws s3api get-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1
    ```
 
 2. Set `RUNTIME_READERS` to `{}`, as step 9 of the first run shows, and give
@@ -3303,7 +3306,7 @@ under `CLAUDE.md`'s "Deployment approvals".
    values, so this read, in the owner's terminal only, is what shows who may read and how.
 
    ```bash
-   aws s3api get-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1 --query Policy --output text | jq '.Statement[] | {Sid, Principal, Action, Condition}'
+   aws s3api get-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1 --query Policy --output text | jq '.Statement[] | {Sid, Principal, Action, Condition}'
    ```
 
 A role that does not exist yet is not an error, because the statements name the account and
@@ -3348,7 +3351,7 @@ A secret cannot be read back. The applied map is in the bucket's policy, which s
    policy, so this is safe while the VM runs.
 
    ```bash
-   aws s3api delete-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1
+   aws s3api delete-bucket-policy --bucket "$(sed -nE 's/^backup_bucket *= *"([^"]+)".*/\1/p' ~/.config/marketlake/infra/live.tfvars)" --profile marketlake-admin --region us-east-1
    ```
 
 3. To revert this change, set the secret and the line to `{}` and apply from the laptop
