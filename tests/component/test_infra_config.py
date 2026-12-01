@@ -467,18 +467,27 @@ def test_apply_role_cannot_write_the_backup_bucket_policy() -> None:
     write could grant any role here, the plan role every unreviewed branch assumes included,
     a delete or a versioning change on the backup bucket. So the owner applies the runtime's
     read policy from the laptop, and no Allow in the apply role reaches the bucket's policy
-    (#1051). A wildcard such as ``s3:Put*`` would reach it too."""
+    (#1051). Matching follows ``test_no_allow_deletes_a_command_role``: IAM reads action
+    names in any case, a wildcard such as ``s3:Put*`` counts, and a ``NotAction``
+    statement grants everything it does not name."""
     bucket = "arn:aws:s3:::${var.backup_bucket}"
     for statement in _bootstrap_policy("aws_iam_role_policy.apply")["Statement"]:
         if statement["Effect"] != "Allow":
             continue
-        resources = statement["Resource"]
-        resources = [resources] if isinstance(resources, str) else resources
-        if not any(fnmatch.fnmatchcase(bucket, r) for r in resources):
+        if not any(fnmatch.fnmatchcase(bucket, r) for r in _listed(statement["Resource"])):
             continue
-        for action in _actions(statement):
-            for forbidden in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy"):
-                assert not fnmatch.fnmatchcase(forbidden, action), (statement.get("Sid"), action)
+        for action in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy"):
+            if "NotAction" in statement:
+                granted = not any(
+                    fnmatch.fnmatchcase(action.lower(), pattern.lower())
+                    for pattern in _listed(statement["NotAction"])
+                )
+            else:
+                granted = any(
+                    fnmatch.fnmatchcase(action.lower(), pattern.lower())
+                    for pattern in _actions(statement)
+                )
+            assert not granted, f"{statement.get('Sid')} allows {action} on the backup bucket"
 
 
 def test_runtime_read_keys_follow_lake_paths() -> None:

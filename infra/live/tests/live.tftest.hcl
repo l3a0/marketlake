@@ -1464,6 +1464,18 @@ run "runtime_read_policy_follows_the_bucket_variable" {
   }
 }
 
+# The mocked caller's own account, 000000000000, is refused, so the policy cannot become a
+# second route for this account's roles.
+run "a_role_in_this_account_fails_the_precondition" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::000000000000:role/marketlake-deploy" }
+  }
+
+  expect_failures = [aws_s3_bucket_policy.backup]
+}
+
 # Live waits on #985, and the runtime's test environment reads no lake.
 run "a_live_reader_fails_validation" {
   command = plan

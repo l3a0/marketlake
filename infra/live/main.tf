@@ -1,5 +1,6 @@
-# What CI applies: the backup bucket and its policy, which lets each ithildin-runtime
-# environment's data worker read the lake (#1051), the instance role, the laptop's identity, the
+# What CI applies: the backup bucket, whose policy letting each ithildin-runtime
+# environment's data worker read the lake CI only plans and the owner applies from the
+# laptop (#1051), the instance role, the laptop's identity, the
 # user marketlake-command with the two roles it assumes, marketlake-backup to read the
 # bucket and marketlake-token-writer for the Schwab token, the hosted VM with its lake
 # volume, the SSM document that deploys main to the VM, the two schedules that start

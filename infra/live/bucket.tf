@@ -215,6 +215,15 @@ resource "aws_s3_bucket_policy" "backup" {
 
   bucket = aws_s3_bucket.backup.id
 
+  # A role in this account would gain a read the identity policies never gave it, and
+  # this account's roles take their reads from iam.tf alone. The message names no value.
+  lifecycle {
+    precondition {
+      condition     = alltrue([for role in values(var.runtime_readers) : split(":", role)[4] != local.account_id])
+      error_message = "runtime_readers names a role in this account, which reads the bucket through iam.tf instead."
+    }
+  }
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = flatten([

@@ -56,7 +56,9 @@ stay out of every tracked file, every issue and every comment.
    the network and never print it.
 6. `<shadow-role-arn>` and `<paper-role-arn>`, the ithildin-runtime data worker roles
    that may read the bucket, whose ARNs name the runtime's accounts
-   ([#1051](https://github.com/l3a0/marketlake/issues/1051)).
+   ([#1051](https://github.com/l3a0/marketlake/issues/1051)). Like the owner's address,
+   they stay readable to the plan role, whose `ReadOnlyAccess` reads the bucket's policy,
+   so an edited workflow on a branch could print them.
 
 The rest are read when they are needed.
 
@@ -759,7 +761,9 @@ git worktree remove "$HOME/marketlake-infra-main"
 
 A change made in the console shows up as a difference in the next plan. Adopt it into
 code or revert it. A manual run of `infra.yml` from `main` reverts it behind the same
-approval, with no code change.
+approval, with no code change. The backup bucket's versioning and its policy are the
+exceptions, because the apply role cannot write either, so only a laptop apply reverts
+them.
 
 A green apply that turns out wrong is undone by a revert pull request, applied like any
 other change, with the same review and the same approval window. A revert not approved
@@ -3241,6 +3245,11 @@ applied policy hold one map. While they differ, a CI apply plans a change to
 `aws_s3_bucket_policy.backup` and fails on `s3:PutBucketPolicy`, leaving the policy as it
 was, though the plan's other changes still apply.
 
+Two guards remain, and neither is new. The owner's admin session is what stands between a
+session on the laptop and the policy, as it already is for the bucket's versioning. And an
+approved apply can still recreate the instance role with any trust and policy, which the
+design's infrastructure prices name, so the review and the approval stay the guard on that.
+
 ### The owner's steps, in order
 
 Each apply below follows the rules for every infra apply: apply or approve outside 09:25 to
@@ -3272,15 +3281,18 @@ under `CLAUDE.md`'s "Deployment approvals".
    `runtime_readers` line in `~/.config/marketlake/infra/live.tfvars` to hold the map.
    Name every reader each time. With only shadow's account in place, the line reads
    `runtime_readers = {"shadow":"<shadow-role-arn>"}`, and with both it names both.
-5. Plan and apply `infra/live/` from the laptop at `main`'s head, as
-   [Apply `infra/live/` from the laptop](#apply-infralive-from-the-laptop) says. The plan
-   should show `aws_s3_bucket_policy.backup` created or updated and nothing else.
-6. Put the same map in the secret, so CI's next plan matches what the laptop applied.
+5. Put the same map in the secret first, so a CI apply that runs before the laptop's fails
+   on a policy the secret already intends, and the remedy is to finish step 6. With only
+   shadow, the command is this one.
 
    ```bash
-   printf '%s' '{"shadow":"<shadow-role-arn>","paper":"<paper-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
+   printf '%s' '{"shadow":"<shadow-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
    ```
 
+6. Plan and apply `infra/live/` from the laptop at `main`'s head, as
+   [Apply `infra/live/` from the laptop](#apply-infralive-from-the-laptop) says. The plan
+   should show `aws_s3_bucket_policy.backup` created or updated and nothing else. If it
+   shows anything else, stop and find out why before applying.
 7. Check that the applied policy grants what was intended. The plan summary prints no
    values, so this read, in the owner's terminal only, is what shows who may read and how.
 
@@ -3303,20 +3315,25 @@ a value.
 - An error on `<value for var.runtime_readers>` followed by "is not set" means the secret
   does not parse.
 - "Invalid value for input variable" or "Unsuitable value for var.runtime_readers" with
-  "map of string required" means the secret parses but is not an object whose values are
-  strings.
+  "map of string required" or "string required" means the secret parses but is not an
+  object whose values are strings.
 - An AccessDenied on `s3:PutBucketPolicy` or `s3:DeleteBucketPolicy` in a CI apply means
-  the secret and the applied policy differ. Apply the secret's map from the laptop, as in
-  step 5, or set the secret back to the map the policy holds, which step 7's read prints.
+  the applied policy differs from the secret. Decide which map is intended first. If the
+  secret changed in step 5 and the laptop apply has not run, finish step 6. If step 7's
+  read shows a statement other than each reader's `DataWorkerRead` and `DataWorkerList`,
+  someone edited the policy by hand, and a laptop apply from `main`'s head overwrites it.
 - "Invalid principal in policy" at the laptop apply means an ARN names an account that does
-  not exist. S3 keeps the policy it had. Take that environment out of the line.
+  not exist. S3 keeps the policy it had. Take that environment out of the line and the
+  secret.
+- "runtime_readers names a role in this account" means an ARN names a role here, which
+  reads the bucket through its own policy instead.
 
 A secret cannot be read back. The applied map is in the bucket's policy, which step 7 prints.
 
 ### Remove a reader, or take the change back
 
-1. To remove a reader, edit the `live.tfvars` line without it, or to `{}`, apply from the
-   laptop as in step 5, then set the secret to match. An empty map deletes the policy.
+1. To remove a reader, set the secret and the `live.tfvars` line to the map without it, or
+   to `{}`, then apply from the laptop as in step 6. An empty map deletes the policy.
 2. To cut a reader off during a session, when the approval window forbids an apply, set
    the secret and the `live.tfvars` line first, then delete the policy from an admin
    session. This removes every reader's grant, not only the one cut off, so a remaining
@@ -3328,8 +3345,13 @@ A secret cannot be read back. The applied map is in the bucket's policy, which s
    aws s3api delete-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1
    ```
 
-3. To revert this change, empty the map and apply from the laptop first, so no policy is
-   left, then merge the revert.
+3. To revert this change, set the secret and the line to `{}` and apply from the laptop
+   first, so no policy is left, then merge the revert. After the merge, delete the
+   `runtime_readers` line from `live.tfvars` and the secret.
+
+   ```bash
+   gh secret delete RUNTIME_READERS --repo l3a0/marketlake
+   ```
 
 ## Bootstrap changes already known
 
