@@ -3245,16 +3245,22 @@ applied policy hold one map. While they differ, a CI apply plans a change to
 `aws_s3_bucket_policy.backup` and fails on `s3:PutBucketPolicy`, leaving the policy as it
 was, though the plan's other changes still apply.
 
-Two guards remain, and neither is new. The owner's admin session is what stands between a
-session on the laptop and the policy, as it already is for the bucket's versioning. The
-deny list in `.claude/settings.json` refuses a session the commands that write the bucket's
-policy, versioning, lifecycle, public access block, ACL, ownership or Object Lock, that
-delete objects, and `tofu apply` and `tofu destroy`. It reads command text only, so a
-command built another way, or a call through an SDK or a tool, gets past it. It leaves the
-admin profile's reads and the VM's start to the skills that use them, `reauth-vm` and
-`open-vm-dashboard`. And an approved apply can still recreate the instance role with any
-trust and policy, which the design's infrastructure prices name, so the review and the
-approval stay the guard on that.
+Three guards remain.
+
+1. The owner's admin session stands between a session on the laptop and the policy, as it
+   already does for the bucket's versioning.
+2. The deny list in `.claude/settings.json`, new with this change, refuses a session the
+   commands that write the bucket's policy, versioning, lifecycle, public access block,
+   ACL, ownership or Object Lock, and those that delete or move objects or remove the
+   bucket. It also refuses the IAM writes that would grant a role the same reach, deleting
+   a volume, and `tofu apply`, `tofu destroy` and `tofu state push`. It refuses the
+   `aws-mcp` server's two tools that can call AWS or hand out a signed write, because that
+   server uses the same login and the deny's other rules read only shell commands. It
+   reads command text, so a command built another way gets past it. It leaves the admin
+   profile's reads and the VM's start to the skills that use them, `reauth-vm` and
+   `open-vm-dashboard`.
+3. An approved apply can still recreate the instance role with any trust and policy, which
+   the design's infrastructure prices name, so the review and the approval guard that.
 
 ### The owner's steps, in order
 
