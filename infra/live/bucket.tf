@@ -1,6 +1,7 @@
 # The backup bucket, adopted rather than recreated. Each piece carries prevent_destroy,
 # and the infrastructure price in docs/design.md's Tradeoffs names which deletions IAM
-# still allows.
+# still allows. The runtime's read policy at the end is the exception: it is created
+# rather than adopted, and carries none.
 
 import {
   for_each = var.adopt_existing ? toset([var.backup_bucket]) : toset([])

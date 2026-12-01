@@ -255,7 +255,8 @@ resource "aws_iam_role_policy" "apply" {
       {
         # No object writes, and no s3:PutBucketVersioning, which is the only way to
         # suspend versioning. The bucket policy is the runtime's read grant (#1051), and
-        # its delete runs when the last reader is removed.
+        # its delete runs when the last reader is removed. DenyBackupBucketSelfGrant, the
+        # last statement, keeps a bucket policy from granting this role either.
         Sid    = "BackupBucketConfiguration"
         Effect = "Allow"
         Action = [
@@ -457,6 +458,27 @@ resource "aws_iam_role_policy" "apply" {
         Effect   = "Allow"
         Action   = ["cur:PutReportDefinition"]
         Resource = ["*"]
+      },
+      {
+        # s3:PutBucketPolicy could otherwise grant this role, in the bucket's own policy,
+        # what its identity policy never does, because inside one account either policy's
+        # Allow is enough. An explicit Deny here beats any Allow there, so no bucket policy
+        # can let an apply suspend versioning, write or delete an object, or change who
+        # owns them (#1051). Appended last, so a plan shows no other statement moving.
+        Sid    = "DenyBackupBucketSelfGrant"
+        Effect = "Deny"
+        Action = [
+          "s3:PutBucketVersioning",
+          "s3:PutObject*",
+          "s3:DeleteObject*",
+          "s3:PutBucketObjectLockConfiguration",
+          "s3:PutBucketAcl",
+          "s3:PutBucketOwnershipControls",
+        ]
+        Resource = [
+          "arn:aws:s3:::${var.backup_bucket}",
+          "arn:aws:s3:::${var.backup_bucket}/*",
+        ]
       },
     ]
   })

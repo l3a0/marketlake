@@ -1509,6 +1509,28 @@ run "a_short_account_fails_validation" {
   expect_failures = [var.runtime_readers]
 }
 
+# ArnEquals, like ArnLike, reads * and ? as wildcards, so either would grant every role
+# in the account.
+run "a_wildcard_role_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:role/*" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_single_character_wildcard_role_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-dat?" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
 run "a_role_arn_with_a_trailing_space_fails_validation" {
   command = plan
 

@@ -33,7 +33,8 @@ variable "runtime_readers" {
   # policy. Sensitive, because each ARN names a runtime account. Neither validation
   # message names a value, and a malformed secret fails to parse with no value shown.
   # The keys are the runtime environments that read the lake. Its test environment reads
-  # none, and a live grant waits on #985, so either needs a change here.
+  # none, and a live grant waits on #985, so either needs a change here. The ARN pattern
+  # refuses * and ?, which ArnEquals would read as wildcards.
   description = "Each ithildin-runtime environment's data worker role ARN, keyed shadow or paper, which bucket.tf's policy lets read the lake. CI reads it from the RUNTIME_READERS secret."
   type        = map(string)
   sensitive   = true

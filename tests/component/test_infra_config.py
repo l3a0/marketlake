@@ -111,7 +111,7 @@ from typing import Any
 import hcl2
 import pytest
 
-from lake import control_plane, deploy_window
+from lake import control_plane, deploy_window, live_upload, paths
 from lake.calendar import MARKET_TZ
 
 INFRA = Path(__file__).resolve().parents[2] / "infra"
@@ -460,6 +460,61 @@ def test_live_holds_two_bucket_policies_and_one_export() -> None:
     ):
         declared = {a for a in addresses if a.split(".")[0] == rtype}
         assert declared == {f"{rtype}.{name}" for name in only}, declared
+
+
+def test_runtime_read_keys_follow_lake_paths() -> None:
+    """``bucket.tf`` spells the runtime's reader keys out as literals, and ``lake.paths``
+    names the same sets in code. A ledger added to ``is_reader_file``, or a surface renamed,
+    would leave the policy refusing a key the runtime's mirror asks for, and every decision
+    would halt on the 403. S3's ``StringLike`` and a resource ARN's ``*`` both match across
+    ``/``, as ``fnmatch`` does. The lake's own prefix is ``lake``, the VM's upload target in
+    ``vm.tf``, and the live upload writes under it plus ``LIVE_SUFFIX``."""
+    globs = _locals("live")["runtime_read_keys"]
+
+    def granted(key: str) -> bool:
+        return any(fnmatch.fnmatchcase(key, glob) for glob in globs)
+
+    granted_rels = (
+        "actions/corporate_actions.jsonl",
+        "quarantine.jsonl",
+        "reference/security_master.parquet",
+        "reference/capture_spans.parquet",
+        "reference/schema_versions.parquet",
+        "reference/split_checkpoint.parquet",
+        "chains/ticker=SPY/date=2026-08-25.parquet",
+        "quotes/ticker=SPY/date=2026-08-25.parquet",
+        "bars/ticker=SPY/freq=1d/date=2026-08-25.parquet",
+        paths.MANIFEST_FILE,
+    )
+    refused_rels = (
+        "journal/date=2026-08-26/surface=quotes/ticker=QQQ/seg-20260826T133000Z-4242.arrows",
+        "reports/close_guard/date=2026-08-25/run.json",
+        paths.TRIMMED_FILE,
+        "actions/other.jsonl",
+        "references/security_master.parquet",
+        "quarantine.jsonl.bak",
+    )
+    for rel in granted_rels:
+        reads = (
+            paths.is_reader_file(rel)
+            or rel == paths.MANIFEST_FILE
+            or paths.parse_partition_rel(rel) is not None
+            or paths.parse_bars_rel(rel) is not None
+        )
+        assert reads, f"{rel} is no longer a key a reader reads, so this test's list is stale"
+        assert granted(f"lake/{rel}"), f"lake/{rel} is a reader's key the policy refuses"
+    for rel in refused_rels:
+        assert not paths.is_reader_file(rel), f"{rel} is now a reader file"
+        assert not granted(f"lake/{rel}"), f"lake/{rel} is granted, and no reader reads it"
+
+    segment = (
+        f"{paths.JOURNAL_DIR}/date=2026-08-26/surface=quotes/ticker=SPY/"
+        "seg-20260826T133000Z-4242.arrows"
+    )
+    assert paths.parse_segment_rel(segment) is not None
+    live = f"lake{live_upload.LIVE_SUFFIX}"
+    assert granted(f"{live}/{segment}"), "the live segments are refused"
+    assert not granted(f"{live}/manifest.jsonl"), "the live prefix is granted beyond its segments"
 
 
 def test_the_export_waits_for_the_billing_bucket_policy() -> None:

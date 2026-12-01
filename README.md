@@ -18,7 +18,8 @@ The AWS resources the hosted VM needs are code under `infra/`, written for
 [OpenTofu](https://opentofu.org/) and applied from CI behind an approval in GitHub,
 except the bootstrap that CI itself stands on, which the owner applies from the laptop
 ([#664](https://github.com/l3a0/marketlake/issues/664)). Today that covers the backup
-bucket, the instance role, the laptop's one IAM user, `marketlake-command`, with the two
+bucket and its policy, which lets ithildin-runtime read the lake
+([#1051](https://github.com/l3a0/marketlake/issues/1051)), the instance role, the laptop's one IAM user, `marketlake-command`, with the two
 roles it assumes ([#737](https://github.com/l3a0/marketlake/issues/737)), the VM
 itself ([#686](https://github.com/l3a0/marketlake/issues/686)), the SSM document that
 deploys `main` to the VM ([#676](https://github.com/l3a0/marketlake/issues/676)), and the
@@ -1077,14 +1078,15 @@ Only `shadow` and `paper`. The runtime's test environment reads no lake, and a l
 [#985](https://github.com/l3a0/marketlake/issues/985), so either takes a change to
 `infra/live/variables.tf`. The owner names each role in the `RUNTIME_READERS` secret, as
 [infra/README.md](infra/README.md#the-runtimes-read-of-the-bucket) says, so no tracked file names a
-runtime account. Ask for a reader on an issue here.
+runtime account. Ask for a reader on an issue here, naming the environment and never the role's
+ARN, because the ARN names the runtime's account and this repository is public.
 
 ### What is not yet measured
 
 S3 answers a missing key with 404 only to a caller allowed to list the bucket. A `GetObject`
 carries no `s3:prefix`, so a reader's prefix-limited list may not count, and a missing key may come
-back as 403. The runtime's drill of the three actions measures it once a statement is applied.
-Until then a reader treats a 403 on a key the manifest names as possibly missing.
+back as 403. The runtime's drill of the three actions measures it once a statement is applied, and
+how a reader treats the answer is the reader's own rule.
 
 ## Which install to use
 

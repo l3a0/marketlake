@@ -547,6 +547,22 @@ run "policies_are_exactly_the_reviewed_statements" {
           Action   = ["cur:PutReportDefinition"]
           Resource = ["*"]
         },
+        {
+          Sid    = "DenyBackupBucketSelfGrant"
+          Effect = "Deny"
+          Action = [
+            "s3:PutBucketVersioning",
+            "s3:PutObject*",
+            "s3:DeleteObject*",
+            "s3:PutBucketObjectLockConfiguration",
+            "s3:PutBucketAcl",
+            "s3:PutBucketOwnershipControls",
+          ]
+          Resource = [
+            "arn:aws:s3:::example-lake-backup",
+            "arn:aws:s3:::example-lake-backup/*",
+          ]
+        },
       ]
     }
     error_message = "The apply role's inline policy is not exactly the reviewed Denies and Allows."
