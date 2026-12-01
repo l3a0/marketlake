@@ -1700,6 +1700,49 @@ def test_a_regular_session_keeps_every_candle_and_refuses_one_at_the_close(stray
     assert span.requested == 390.0
 
 
+@pytest.mark.parametrize(
+    ("stray", "covered"),
+    [
+        ("2026-09-11T15:59:00-04:00", 4321.0),  # the session before's last minute
+        ("2026-09-15T09:30:00-04:00", 1441.0),  # the session after's first minute
+    ],
+)
+def test_a_regular_session_files_the_span_to_a_candle_from_another_session(
+    stray: str, covered: float
+):
+    """A refused fetch on a regular session files a span that reaches the stray candle too.
+
+    Counted over the selection alone, a full reply plus a neighbouring session's candle would file
+    390 against 390, full coverage on a bar that never landed.
+    """
+    window = bar_window(
+        MINUTE_FREQ,
+        SessionClock(ManualClock(FIRST_NIGHT), weekday_sessions(MONDAY)).bounds(SESSION),
+    )
+    built = journal.bars_rows(
+        {
+            "candles": _dense_minute_candles(OPEN_ET, CLOSE_ET)
+            + [_candle_at(datetime.fromisoformat(stray))],
+            "symbol": "SPY",
+            "empty": False,
+        },
+        ticker="SPY",
+        freq=MINUTE_FREQ,
+        instrument_id=1,
+        fetch_ts=FIRST_NIGHT,
+        fetch_end_ts=FIRST_NIGHT,
+        window_start=window.start,
+        window_end=window.end,
+        extended_hours=window.extended_hours,
+    )
+
+    selected = bars.select_session_rows(built, window)
+    span = bars.check_bar_span(built, selected, window)
+
+    assert len(selected) == 390
+    assert (span.covers, span.covered, span.requested) == (False, covered, 390.0)
+
+
 def test_the_minute_window_carries_the_regular_close_and_the_daily_one_none():
     """The window builder reads the regular close off the bounds for ``1m`` only.
 
@@ -2841,13 +2884,15 @@ def test_a_refused_daily_fetch_counts_the_sessions_its_stamps_name():
 
 
 def test_a_refused_minute_fetch_reads_its_evening_candle_by_its_own_date():
-    """A minute selection keeps the strict reading, so a refused fetch files what it received.
+    """A minute selection keeps the strict reading, so an evening candle stays in the session.
 
     The response carries the session's open, its last regular minute and a candle at 19:59
     Eastern, the shape of marketlake #421's unflagged recording. The evening candle names the
-    session under the minute reading, so the span check files 630 minutes against 390. Read by the
-    daily rule it would name the next session and drop out, and the refused fetch would file 390
-    against 390, which reads as full coverage on a bar that never landed.
+    session under the minute reading, so the selection keeps all three. Read by the daily rule it
+    would name the next session and drop out of the selection, which the length assertion catches.
+    The filed pair is 630 against 390 under either reading, because the span check also counts a
+    candle outside the bounds that the selection dropped (marketlake #1052), so it cannot tell the
+    two readings apart.
     """
     from lake.session import SessionClock
 

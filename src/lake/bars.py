@@ -953,9 +953,11 @@ def check_bar_span(
     requested = (window.end - window.start) / minute
     if not selected:
         return SpanCoverage(covers=False, covered=0.0, requested=requested)
-    # A refused fetch counts the rows outside the bounds too, for the reason the daily branch
-    # gives: a candle from another session never reaches ``selected``, and counting ``selected``
-    # alone would file full coverage on a bar that never landed.
+    # A refused fetch that kept rows counts the rows outside the bounds too, for the reason the
+    # daily branch gives: a candle from another session never reaches ``selected``, and counting
+    # ``selected`` alone would file full coverage on a bar that never landed. A fetch that kept no
+    # rows files zero above instead, because a reply made wholly of another session's candles would
+    # otherwise file that session's span as this one's coverage.
     stamps = [_instant(row) for row in [*selected, *outside]]
     first, last = min(stamps), max(stamps)
     covered = (last - first) / minute + 1
