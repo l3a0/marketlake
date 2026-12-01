@@ -448,11 +448,11 @@ def test_live_holds_only_known_resource_types() -> None:
 def test_live_holds_two_bucket_policies_and_one_export() -> None:
     """``LIVE_TYPES`` admits a type, not a count, and the exact-compare runs in
     ``live.tftest.hcl`` read ``aws_s3_bucket_policy.billing``, ``aws_s3_bucket_policy.backup``
-    and ``aws_bcmdataexports_export.cost`` by name. A third bucket policy aimed at either
-    bucket would apply under the apply role's ``s3:PutBucketPolicy`` and replace the one
-    there, AWS's own on the billing bucket or the runtime's read on the backup bucket, and a
-    second export with no ``prevent_destroy`` would apply under ``CreateExport`` on
-    ``export/*``. No named run would see any of them."""
+    and ``aws_bcmdataexports_export.cost`` by name. A third bucket policy aimed at the
+    billing bucket would apply under the apply role's ``s3:PutBucketPolicy`` and replace
+    AWS's own policy, one aimed at the backup bucket would replace the runtime's read from
+    the owner's laptop, and a second export with no ``prevent_destroy`` would apply under
+    ``CreateExport`` on ``export/*``. No named run would see any of them."""
     addresses = set(_resources("live"))
     for rtype, only in (
         ("aws_s3_bucket_policy", {"billing", "backup"}),
@@ -460,6 +460,25 @@ def test_live_holds_two_bucket_policies_and_one_export() -> None:
     ):
         declared = {a for a in addresses if a.split(".")[0] == rtype}
         assert declared == {f"{rtype}.{name}" for name in only}, declared
+
+
+def test_apply_role_cannot_write_the_backup_bucket_policy() -> None:
+    """Inside one account a bucket policy's Allow is enough on its own, so a policy CI could
+    write could grant any role here, the plan role every unreviewed branch assumes included,
+    a delete or a versioning change on the backup bucket. So the owner applies the runtime's
+    read policy from the laptop, and no Allow in the apply role reaches the bucket's policy
+    (#1051). A wildcard such as ``s3:Put*`` would reach it too."""
+    bucket = "arn:aws:s3:::${var.backup_bucket}"
+    for statement in _bootstrap_policy("aws_iam_role_policy.apply")["Statement"]:
+        if statement["Effect"] != "Allow":
+            continue
+        resources = statement["Resource"]
+        resources = [resources] if isinstance(resources, str) else resources
+        if not any(fnmatch.fnmatchcase(bucket, r) for r in resources):
+            continue
+        for action in _actions(statement):
+            for forbidden in ("s3:PutBucketPolicy", "s3:DeleteBucketPolicy"):
+                assert not fnmatch.fnmatchcase(forbidden, action), (statement.get("Sid"), action)
 
 
 def test_runtime_read_keys_follow_lake_paths() -> None:

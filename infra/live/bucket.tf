@@ -185,6 +185,14 @@ resource "aws_s3_bucket_lifecycle_configuration" "backup" {
 # backup role keep exactly the reads and the put their own policies grant. An empty map
 # declares no policy, and removing the last reader deletes it, so it carries no
 # prevent_destroy.
+#
+# The apply role holds no s3:PutBucketPolicy or s3:DeleteBucketPolicy on this bucket.
+# Inside one account a bucket policy's Allow is enough on its own, so a policy CI could
+# write could grant any role here, the plan role every branch assumes included, a delete
+# or a versioning change. So the owner applies this policy from the laptop, as with the
+# bucket's versioning. A CI apply whose plan would change it fails on this resource and
+# leaves the policy as it was. infra/README.md's "The runtime's read of the bucket" gives
+# the steps.
 locals {
   # Object keys, relative to the bucket. The sealed partitions, the manifest, every file
   # lake.paths.is_reader_file names, and the live segments, which the live upload writes

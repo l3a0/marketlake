@@ -399,8 +399,6 @@ run "policies_are_exactly_the_reviewed_statements" {
             "s3:PutLifecycleConfiguration",
             "s3:PutEncryptionConfiguration",
             "s3:PutBucketPublicAccessBlock",
-            "s3:PutBucketPolicy",
-            "s3:DeleteBucketPolicy",
           ]
           Resource = ["arn:aws:s3:::example-lake-backup"]
         },
@@ -546,22 +544,6 @@ run "policies_are_exactly_the_reviewed_statements" {
           Effect   = "Allow"
           Action   = ["cur:PutReportDefinition"]
           Resource = ["*"]
-        },
-        {
-          Sid    = "DenyBackupBucketSelfGrant"
-          Effect = "Deny"
-          Action = [
-            "s3:PutBucketVersioning",
-            "s3:PutObject*",
-            "s3:DeleteObject*",
-            "s3:PutBucketObjectLockConfiguration",
-            "s3:PutBucketAcl",
-            "s3:PutBucketOwnershipControls",
-          ]
-          Resource = [
-            "arn:aws:s3:::example-lake-backup",
-            "arn:aws:s3:::example-lake-backup/*",
-          ]
         },
       ]
     }

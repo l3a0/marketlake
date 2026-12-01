@@ -40,7 +40,7 @@ manages, called its state, and both states sit in one S3 bucket under separate k
    also replace the VM, as [The hosted VM](#the-hosted-vm) says.
 
 The laptop also applies any change the apply role may not make, such as the backup
-bucket's versioning or a role's trust policy. A trust policy says who may assume the
+bucket's versioning or its policy, or a role's trust policy. A trust policy says who may assume the
 role, that is, take on its permissions.
 
 This repository is public, so every value below appears as a placeholder. Six values
@@ -709,9 +709,10 @@ sets for CI's apply.
 Once `infra/live/` describes the VM, a laptop plan also needs the two lines in
 [Add the VM's two lines to `live.tfvars`](#add-the-vms-two-lines-to-livetfvars), and
 since [#1051](https://github.com/l3a0/marketlake/issues/1051) the `runtime_readers` line
-that [The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) writes. A plan
-that shows `aws_s3_bucket_policy.backup` changed or destroyed means that line differs
-from the secret, so do not apply it.
+that [The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) writes. A laptop
+plan compares that line with the policy last applied. A plan that shows
+`aws_s3_bucket_policy.backup` created, changed or destroyed applies the line's map, so
+apply it only when the line holds the readers intended, and set the secret to match.
 
 Create a worktree at `main`'s head, from the main checkout.
 
@@ -3228,13 +3229,25 @@ runtime's accounts, so they live in the `RUNTIME_READERS` secret rather than in 
 The secret holds a JSON object from environment to role ARN, and only `shadow` and `paper`
 are accepted. `{}` declares no policy.
 
+### Why the laptop applies the policy
+
+A bucket policy can grant any role in this account, not only another account's, and
+inside one account its Allow is enough on its own. A policy CI could write could therefore
+grant the plan role, which every unreviewed branch assumes, a delete or a versioning change.
+So the apply role holds no `s3:PutBucketPolicy` or `s3:DeleteBucketPolicy` on the backup
+bucket, and the owner applies the policy from the laptop, as with the bucket's versioning.
+CI still plans it from the secret, so the secret, the laptop's `live.tfvars` line and the
+applied policy hold one map. While they differ, a CI apply plans a change to
+`aws_s3_bucket_policy.backup` and fails on `s3:PutBucketPolicy`, leaving the policy as it
+was, though the plan's other changes still apply.
+
 ### The owner's steps, in order
 
-Each approval below follows the rules for every infra apply: approve outside 09:25 to
+Each apply below follows the rules for every infra apply: apply or approve outside 09:25 to
 16:15 ET on a session day, as
 [Replace the instance, and the approval window](#replace-the-instance-and-the-approval-window)
 says, and start a stopped VM first, as [Start a stopped instance](#start-a-stopped-instance)
-says. A changed secret also leaves the next apply for the owner rather than a session,
+says. A changed secret also leaves the next CI apply for the owner rather than a session,
 under `CLAUDE.md`'s "Deployment approvals".
 
 1. Check that the bucket has no policy set by hand, because the first apply that declares
@@ -3254,81 +3267,69 @@ under `CLAUDE.md`'s "Deployment approvals".
    printf 'runtime_readers = %s\n' '{}' >> ~/.config/marketlake/infra/live.tfvars
    ```
 
-3. Apply `infra/bootstrap/` from the pull request's branch at its final head, as
-   [Changing the bootstrap](#changing-the-bootstrap) says. It lets the apply role write and
-   delete the backup bucket's policy, and without it the first apply that declares one fails.
-4. Merge, and approve the push's infra apply. It changes nothing while the map is empty.
-5. Once an environment's account exists and its data worker role's ARN is known, put the
-   map in the secret. Name every reader each time, because the secret is replaced whole.
-   With only shadow's account in place, the map holds shadow alone.
-
-   ```bash
-   printf '%s' '{"shadow":"<shadow-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
-   ```
-
-   With both, it holds both.
+3. Merge, and approve the push's infra apply. It changes nothing while the map is empty.
+4. Once an environment's account exists and its data worker role's ARN is known, edit the
+   `runtime_readers` line in `~/.config/marketlake/infra/live.tfvars` to hold the map.
+   Name every reader each time. With only shadow's account in place, the line reads
+   `runtime_readers = {"shadow":"<shadow-role-arn>"}`, and with both it names both.
+5. Plan and apply `infra/live/` from the laptop at `main`'s head, as
+   [Apply `infra/live/` from the laptop](#apply-infralive-from-the-laptop) says. The plan
+   should show `aws_s3_bucket_policy.backup` created or updated and nothing else.
+6. Put the same map in the secret, so CI's next plan matches what the laptop applied.
 
    ```bash
    printf '%s' '{"shadow":"<shadow-role-arn>","paper":"<paper-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
    ```
 
-   Then edit the `runtime_readers` line in `~/.config/marketlake/infra/live.tfvars` to
-   hold the same map.
-
-6. Start the Infra workflow by hand, because changing a secret starts no run, then approve
-   its apply. A run started by hand is always the owner's to approve.
+7. Check that the applied policy grants what was intended. The plan summary prints no
+   values, so this read, in the owner's terminal only, is what shows who may read and how.
 
    ```bash
-   gh workflow run infra.yml --repo l3a0/marketlake
+   aws s3api get-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1 --query Policy --output text | jq '.Statement[] | {Sid, Principal, Action, Condition}'
    ```
 
-7. Check that the applied policy names the roles intended. The plan summary prints no
-   values, so this read, in the owner's terminal only, is what shows who may read.
-
-   ```bash
-   aws s3api get-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1 --query Policy --output text | jq -r '.Statement[].Condition.ArnEquals."aws:PrincipalArn"' | sort -u
-   ```
-
-The run's summary lists `aws_s3_bucket_policy.backup[…]` as created, updated or deleted. A
-role that does not exist yet is not an error, because the statements name the account and
+A role that does not exist yet is not an error, because the statements name the account and
 match the role by its ARN. The runtime's drill of its three reads is what notices a grant
 that went missing.
 
-### When a run fails on the secret
+### When a run fails on the readers
 
-Every plan and apply reads the secret, so while it holds a value OpenTofu refuses, every
-Infra run fails, a revert's and a replacement's included. Set it again before anything
-else. None of these errors prints a value.
+While the secret holds a value OpenTofu refuses, every Infra run fails, a revert's and a
+replacement's included, so set it again before anything else. None of these errors prints
+a value.
 
 - "runtime_readers takes only the keys shadow and paper." or "Each runtime_readers value
   must be an IAM role ARN" means a key or an ARN is wrong.
 - An error on `<value for var.runtime_readers>` followed by "is not set" means the secret
-  is not valid JSON.
-- "Invalid principal in policy" at the apply means an ARN names an account that does not
-  exist. S3 keeps the policy it had. Remove that environment from the secret and start the
-  run again, so a neighbour's account does not hold back marketlake's own applies.
+  does not parse.
+- "Invalid value for input variable" or "Unsuitable value for var.runtime_readers" with
+  "map of string required" means the secret parses but is not an object whose values are
+  strings.
+- An AccessDenied on `s3:PutBucketPolicy` or `s3:DeleteBucketPolicy` in a CI apply means
+  the secret and the applied policy differ. Apply the secret's map from the laptop, as in
+  step 5, or set the secret back to the map the policy holds, which step 7's read prints.
+- "Invalid principal in policy" at the laptop apply means an ARN names an account that does
+  not exist. S3 keeps the policy it had. Take that environment out of the line.
 
-A secret cannot be read back. The last applied map is in the bucket's policy, which the
-read in step 7 prints.
+A secret cannot be read back. The applied map is in the bucket's policy, which step 7 prints.
 
 ### Remove a reader, or take the change back
 
-1. To remove a reader, set the secret to the map without it, or to `{}`, edit the
-   `live.tfvars` line to match, then start and approve the run as in step 6. An empty map
-   deletes the policy.
+1. To remove a reader, edit the `live.tfvars` line without it, or to `{}`, apply from the
+   laptop as in step 5, then set the secret to match. An empty map deletes the policy.
 2. To cut a reader off during a session, when the approval window forbids an apply, set
-   the secret first, so no later apply puts the grant back, then delete the policy from an
-   admin session. Nothing in capture or the upload reads the bucket's policy, so this is
-   safe while the VM runs. The next apply writes the policy the secret now names.
+   the secret and the `live.tfvars` line first, then delete the policy from an admin
+   session. This removes every reader's grant, not only the one cut off, so a remaining
+   reader halts until the laptop applies the line, after 16:15 ET. Tell the runtime's owner
+   which environments will halt. Nothing in capture or the upload reads the bucket's
+   policy, so this is safe while the VM runs.
 
    ```bash
    aws s3api delete-bucket-policy --bucket "<backup-bucket>" --profile marketlake-admin --region us-east-1
    ```
 
-3. To revert this change, apply the live revert before the bootstrap revert, the reverse of
-   [Changing the bootstrap](#changing-the-bootstrap)'s order. The live apply deletes the
-   policy, which needs the apply role's `s3:DeleteBucketPolicy`, so the bootstrap must still
-   grant it.
+3. To revert this change, empty the map and apply from the laptop first, so no policy is
+   left, then merge the revert.
 
 ## Bootstrap changes already known
 
@@ -3352,12 +3353,6 @@ variable `billing_bucket` and changed both CI roles.
    action, so without it every plan after the export exists fails at refresh.
 
 [The cost and usage export](#the-cost-and-usage-export) gives the order of its steps.
-
-[#1051](https://github.com/l3a0/marketlake/issues/1051), on the MVP 4 path, adds
-`s3:PutBucketPolicy` and `s3:DeleteBucketPolicy` to the apply role's
-`BackupBucketConfiguration` statement on the backup bucket.
-[The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) gives the order of its
-steps.
 
 [#704](https://github.com/l3a0/marketlake/issues/704) is deferred. If it is taken up, it
 changes `infra/bootstrap/`, where the apply role's trust in `roles.tf` grows to accept a
