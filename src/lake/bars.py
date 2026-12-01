@@ -605,12 +605,13 @@ def bar_window(freq: str, bounds, *, margin: timedelta = DAILY_WINDOW_MARGIN) ->
 
     **The vendor does not honour an early close under the flag.** Marketlake #1052 measured it on
     2026-11-27, the day after Thanksgiving, which closed at 13:00. Asked for 09:30 to 13:00 with
-    ``extended_hours=false``, Schwab returned candles from 09:30 to 15:59 for GLD, QQQ and SPY,
-    clipped to its regular 09:30 to 16:00 hours rather than to the early close, and USO's reply
-    spanned 389 minutes. The candles from 13:00 on fall after the session's close. The 13:00
-    candle may carry the early close's auction, the way a 16:00 candle would on a regular day,
-    and a regular day's reply carries no 16:00 candle either. So the ``1m`` window
-    also carries ``bounds.regular_close``, the regular schedule's close from the calendar.
+    ``extended_hours=false``, Schwab's reply spanned 390 minutes for GLD, QQQ and SPY, which from
+    the 09:30 open runs to 15:59. It was clipped to its regular 09:30 to 16:00 hours rather than to
+    the early close. USO's reply spanned 389 minutes, and which end it lost was not read. The
+    candles from 13:00 on fall after the session's close. The 13:00 candle may carry the early
+    close's auction, the way a 16:00 candle would on a regular day, and a regular day's reply
+    carries no 16:00 candle either. So the ``1m`` window also carries ``bounds.regular_close``,
+    the regular schedule's close from the calendar.
     :func:`select_session_rows` drops the candles from the early close up to it, and
     :func:`check_bar_span` does not count them as outside the bounds. A candle before the open,
     or at or after the regular close, still refuses the fetch, and on a regular session the

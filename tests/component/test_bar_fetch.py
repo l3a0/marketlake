@@ -1536,9 +1536,10 @@ def test_an_early_close_lands_its_session_from_a_reply_running_to_the_regular_cl
 ):
     """2026-11-27's reply, which the sweep held every night until marketlake #1052.
 
-    Asked for 09:30 to the 13:00 early close with ``extended_hours=false``, Schwab returned 390
-    candles, 09:30 to 15:59, clipped to its regular hours. The 180 from 13:00 on are expected and
-    are dropped, and the 210 that are left meet the ends rule: 09:30 first and 12:59 last.
+    Asked for 09:30 to the 13:00 early close with ``extended_hours=false``, Schwab's reply spanned
+    390 minutes, which from the 09:30 open runs to 15:59, clipped to its regular hours. This reply
+    carries a candle for each of those minutes. The 180 from 13:00 on are expected and are
+    dropped, and the 210 that are left meet the ends rule: 09:30 first and 12:59 last.
     """
     root = _lake(fixture_lake)
     reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET)
@@ -1628,6 +1629,18 @@ def test_an_early_close_refuses_a_candle_from_another_session(
     (held,) = result.held
     assert held.finding.check == CHECK_BAR_SPAN
     assert (held.finding.computed, held.finding.against) == (covered, 210.0)
+
+
+def test_an_early_close_reply_holding_only_its_afternoon_files_zero(fixture_lake: FixtureLake):
+    """A reply of 13:00 to 15:59 alone keeps no row, so it files zero covered against 210."""
+    root = _lake(fixture_lake)
+
+    result = _early_close_run(root, _dense_minute_candles(EARLY_CLOSE_ET, REGULAR_CLOSE_ET))
+
+    assert result.landed == ()
+    (held,) = result.held
+    assert held.finding.check == CHECK_BAR_SPAN
+    assert (held.finding.computed, held.finding.against) == (0.0, 210.0)
 
 
 def test_an_early_close_reply_missing_its_last_minute_is_still_refused(fixture_lake: FixtureLake):
