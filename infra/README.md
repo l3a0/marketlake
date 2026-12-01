@@ -3253,10 +3253,10 @@ Three guards remain.
    commands that write the bucket's policy, versioning, lifecycle, public access block,
    ACL, ownership or Object Lock, and those that delete or move objects or remove the
    bucket. It also refuses the IAM writes that would grant a role the same reach, deleting
-   a volume, and `tofu apply`, `tofu destroy` and `tofu state push`. It refuses the
-   `aws-mcp` server's two tools that can call AWS or hand out a signed write, because that
-   server uses the same login and the deny's other rules read only shell commands. It
-   reads command text, so a command built another way gets past it. It leaves the admin
+   a volume, and `tofu apply`, `tofu destroy` and `tofu state push`. It reads command text,
+   so a command built another way gets past it. So does the `aws-mcp` server's
+   `run_script` tool, which calls AWS with the same login, and which the owner chose to
+   keep allowed. It leaves the admin
    profile's reads and the VM's start to the skills that use them, `reauth-vm` and
    `open-vm-dashboard`.
 3. An approved apply can still recreate the instance role with any trust and policy, which

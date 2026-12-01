@@ -50,9 +50,7 @@
       "Bash(tofu *destroy*)",
       "Bash(*/tofu *destroy*)",
       "Bash(tofu *state push*)",
-      "Bash(*/tofu *state push*)",
-      "mcp__aws-mcp__aws___run_script",
-      "mcp__aws-mcp__aws___get_presigned_url"
+      "Bash(*/tofu *state push*)"
     ]
   },
   "extraKnownMarketplaces": {
