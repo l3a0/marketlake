@@ -399,6 +399,8 @@ run "policies_are_exactly_the_reviewed_statements" {
             "s3:PutLifecycleConfiguration",
             "s3:PutEncryptionConfiguration",
             "s3:PutBucketPublicAccessBlock",
+            "s3:PutBucketPolicy",
+            "s3:DeleteBucketPolicy",
           ]
           Resource = ["arn:aws:s3:::example-lake-backup"]
         },

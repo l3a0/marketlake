@@ -22,7 +22,8 @@ manages, called its state, and both states sit in one S3 bucket under separate k
    and only EventBridge Scheduler, for a schedule in the account's `default` group, may
    assume it ([#867](https://github.com/l3a0/marketlake/issues/867)). CI cannot apply the
    configuration that creates them, so the owner applies this one from the laptop.
-2. `infra/live/` holds the backup bucket, the instance role `marketlake-instance` with its
+2. `infra/live/` holds the backup bucket and its policy, which lets each ithildin-runtime
+   environment's data worker read the lake, the instance role `marketlake-instance` with its
    read of the bucket and the config parameters, the laptop's one IAM user,
    `marketlake-command` ([#737](https://github.com/l3a0/marketlake/issues/737)), the
    hosted VM with its security group, key pair and lake volume, the SSM document
@@ -434,7 +435,7 @@ its commands.
 ### 9. Set the secrets and the variables
 
 Nothing tracked names the account, the buckets, the owner's address or the VM's key, so
-the workflow reads them from seven settings.
+the workflow reads them from eight settings.
 
 1. The secret `AWS_APPLY_ROLE_ARN`, the apply role's ARN, the identifier AWS gives each
    resource. It sits on the `infra` environment, so the apply job can read it only after
@@ -447,13 +448,16 @@ the workflow reads them from seven settings.
    SSH to the VM, on the repository.
 7. The variable `SSH_PUBLIC_KEY`, the public half of the VM's SSH key, on the
    repository.
+8. The secret `RUNTIME_READERS`, the data worker role of each ithildin-runtime environment
+   that may read the bucket, on the repository. `{}` names none.
 
-The last two arrived with the VM in [#686](https://github.com/l3a0/marketlake/issues/686),
-and `BILLING_BUCKET` with the cost and usage export in
-[#912](https://github.com/l3a0/marketlake/issues/912), all after the recorded run. Every
+`OWNER_SSH_CIDR` and `SSH_PUBLIC_KEY` arrived with the VM in [#686](https://github.com/l3a0/marketlake/issues/686),
+`BILLING_BUCKET` with the cost and usage export in
+[#912](https://github.com/l3a0/marketlake/issues/912), and `RUNTIME_READERS` with the
+runtime's read in [#1051](https://github.com/l3a0/marketlake/issues/1051), all after the recorded run. Every
 setting but the first sits on the repository, because the pull request's `plan` job runs
 in no environment and reads only repository values. The plan and the apply both refuse
-an empty `BILLING_BUCKET`, so every infra run fails until it exists.
+an empty `BILLING_BUCKET` or `RUNTIME_READERS`, so every infra run fails until both exist.
 
 Each command below takes its value from AWS or from a placeholder, so no value lands in a
 tracked file.
@@ -476,6 +480,13 @@ printf '%s' "<backup-bucket>" | gh secret set BACKUP_BUCKET --repo l3a0/marketla
 
 ```bash
 printf '%s' "<billing-bucket>" | gh secret set BILLING_BUCKET --repo l3a0/marketlake
+```
+
+`RUNTIME_READERS` starts as `{}`, and
+[The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) says how to add a reader.
+
+```bash
+printf '%s' '{}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
 ```
 
 The owner's address comes from AWS's address echo service, which answers with the
@@ -509,13 +520,14 @@ variable `infra.yml` names.
 grep -oE '(secrets|vars)\.[A-Z_]+' "$HOME/marketlake-infra-<n>/.github/workflows/infra.yml" | sort -u
 ```
 
-The repository's secrets should include the five repository-scoped names.
+The repository's secrets should include the six repository-scoped names.
 
 1. `AWS_PLAN_ROLE_ARN`
 2. `TF_STATE_BUCKET`
 3. `BACKUP_BUCKET`
 4. `BILLING_BUCKET`
 5. `OWNER_SSH_CIDR`
+6. `RUNTIME_READERS`
 
 ```bash
 gh secret list --repo l3a0/marketlake
@@ -3194,6 +3206,45 @@ plan wants to replace it, which `prevent_destroy` refuses. Read the export whole
 value AWS returned, and open a pull request. Nothing is lost, because the export never
 left AWS.
 
+## The runtime's read of the bucket
+
+Each ithildin-runtime environment's data worker reads the lake from its own AWS account, so
+the bucket's policy names that worker's role
+([#1051](https://github.com/l3a0/marketlake/issues/1051)). The README's
+[Read the bucket from another AWS account](../README.md#read-the-bucket-from-another-aws-account)
+says what a reader may read, and `infra/live/bucket.tf` declares it. The role ARNs name the
+runtime's accounts, so they live in the `RUNTIME_READERS` secret rather than in a tracked file.
+The secret holds a JSON object from environment to role ARN, and only `shadow` and `paper`
+are accepted. `{}` declares no policy.
+
+### The owner's steps, in order
+
+1. Set `RUNTIME_READERS` to `{}`, as step 9 of the first run shows. Until it exists every
+   plan and apply fails at the empty-secret check, including the pull request's own plan.
+2. Apply `infra/bootstrap/` from the pull request's branch at its final head, as
+   [Changing the bootstrap](#changing-the-bootstrap) says. It lets the apply role write and
+   delete the backup bucket's policy, and without it the first apply that declares one fails.
+3. Merge, and approve the push's infra apply. It changes nothing while the map is empty.
+4. Once an environment's account exists and its data worker role's ARN is known, put the
+   map in the secret. Name both environments each time, because the secret is replaced
+   whole.
+
+   ```bash
+   printf '%s' '{"shadow":"<shadow-role-arn>","paper":"<paper-role-arn>"}' | gh secret set RUNTIME_READERS --repo l3a0/marketlake
+   ```
+
+5. Start the Infra workflow by hand, because changing a secret starts no run, then approve
+   its apply. A run started by hand is always the owner's to approve.
+
+   ```bash
+   gh workflow run infra.yml --repo l3a0/marketlake
+   ```
+
+The run's summary lists `aws_s3_bucket_policy.backup[…]` as created, updated or deleted. An
+ARN whose account does not exist fails the apply with "Invalid principal in policy", and S3
+keeps the policy it had. A role that does not exist yet is not an error, because the
+statements name the account and match the role by its ARN.
+
 ## Bootstrap changes already known
 
 [#867](https://github.com/l3a0/marketlake/issues/867) added the role `marketlake-scheduler`, the
@@ -3216,6 +3267,12 @@ variable `billing_bucket` and changed both CI roles.
    action, so without it every plan after the export exists fails at refresh.
 
 [The cost and usage export](#the-cost-and-usage-export) gives the order of its steps.
+
+[#1051](https://github.com/l3a0/marketlake/issues/1051), on the MVP 4 path, adds
+`s3:PutBucketPolicy` and `s3:DeleteBucketPolicy` to the apply role's
+`BackupBucketConfiguration` statement on the backup bucket.
+[The runtime's read of the bucket](#the-runtimes-read-of-the-bucket) gives the order of its
+steps.
 
 [#704](https://github.com/l3a0/marketlake/issues/704) is deferred. If it is taken up, it
 changes `infra/bootstrap/`, where the apply role's trust in `roles.tf` grows to accept a

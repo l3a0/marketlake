@@ -254,13 +254,16 @@ resource "aws_iam_role_policy" "apply" {
       },
       {
         # No object writes, and no s3:PutBucketVersioning, which is the only way to
-        # suspend versioning.
+        # suspend versioning. The bucket policy is the runtime's read grant (#1051), and
+        # its delete runs when the last reader is removed.
         Sid    = "BackupBucketConfiguration"
         Effect = "Allow"
         Action = [
           "s3:PutLifecycleConfiguration",
           "s3:PutEncryptionConfiguration",
           "s3:PutBucketPublicAccessBlock",
+          "s3:PutBucketPolicy",
+          "s3:DeleteBucketPolicy",
         ]
         Resource = ["arn:aws:s3:::${var.backup_bucket}"]
       },

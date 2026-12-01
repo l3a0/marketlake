@@ -1026,6 +1026,66 @@ It imports `lake.unsealed`, `lake.loader`, `lake.paths.is_reader_file` and
   same raise carries a higher version, raise now, because a refused version stops every read, and take
   its rows as possibly unequal to the seal's until then.
 
+## Read the bucket from another AWS account
+
+ithildin-runtime's shadow and paper environments each run in an AWS account of their own, and
+their data workers read the lake from the bucket rather than from the VM. A bucket in this account
+answers another account's role only where its own policy names that role, so this section is what
+marketlake grants a reader there and what the reader can rely on
+([#1051](https://github.com/l3a0/marketlake/issues/1051)). The runtime's side of the contract is
+its architecture's
+[Who can read marketlake's bucket](https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md#who-can-read-marketlakes-bucket).
+
+### What a reader may do
+
+Each reader may call three actions, and no other.
+
+1. `s3:GetObject`, which also answers a `HEAD` and a read in checksum mode.
+2. `s3:GetObjectVersion`, for a segment a snapshot names by its S3 version.
+3. `s3:ListBucket`, only with a prefix that falls under one of the keys below.
+
+**Table:** The keys a reader may read and list, for a `/lake` target
+
+| Keys | What they hold |
+| --- | --- |
+| `lake/chains/*`, `lake/quotes/*`, `lake/bars/*` | the sealed partitions |
+| `lake/manifest.jsonl` | the bucket's manifest |
+| `lake/quarantine.jsonl`, `lake/actions/corporate_actions.jsonl`, `lake/reference/*` | every file `lake.paths.is_reader_file` names |
+| `lake-live/journal/*` | the live segments, as [What the object and its digest are](#what-the-object-and-its-digest-are) says |
+
+Everything else stays closed, such as `lake/journal/` and `lake/reports/`. No reader may write,
+delete or change a setting. The bucket is encrypted with SSE-S3, so no KMS key is shared.
+
+### How a reader is named
+
+The statements name the reader's account as the principal and limit it to one role's full ARN,
+path included, through the condition `aws:PrincipalArn`. Three things follow.
+
+1. The reader's own account must also allow the same three actions in that role's IAM policy,
+   because a read across accounts needs both sides.
+2. A statement may name a role that does not exist yet. It matches nothing until the role is
+   created, and a role deleted and created again under the same name keeps the read.
+3. An account that does not exist makes S3 refuse the whole policy, so the apply fails and the
+   bucket keeps the policy it had.
+
+Each reader gets two statements, a read and a list, because the prefix condition on the list would
+refuse a `GetObject`, whose request carries no prefix.
+
+### Which environments are readers
+
+Only `shadow` and `paper`. The runtime's test environment reads no lake, and a live reader waits on
+[#985](https://github.com/l3a0/marketlake/issues/985), so either takes a change to
+`infra/live/variables.tf`. The owner names each role in the `RUNTIME_READERS` secret, as
+[infra/README.md](infra/README.md#the-runtimes-read-of-the-bucket) says, so no tracked file names a
+runtime account. Ask for a reader on an issue here.
+
+### What is not yet measured
+
+S3 answers a missing key with 404 only to a caller allowed to list the bucket. A `GetObject`
+carries no `s3:prefix`, so a reader's prefix-limited list may not count, and a missing key may come
+back as 403. The runtime's drill of the three actions measures it once a statement is applied.
+Until then a reader treats a 403 on a key the manifest names as possibly missing.
+
 ## Which install to use
 
 A program that only reads the lake needs none of capture's vendor client, `schwab-py`, nor the AWS
