@@ -1703,9 +1703,12 @@ def test_a_regular_session_keeps_every_candle_and_refuses_one_at_the_close(stray
 @pytest.mark.parametrize(
     ("strays", "covered"),
     [
-        (("2026-09-11T15:59:00-04:00",), 4321.0),  # the session before's last minute
-        (("2026-09-15T09:30:00-04:00",), 1441.0),  # the session after's first minute
-        (("2026-09-11T15:59:00-04:00", "2026-09-15T09:30:00-04:00"), 5372.0),  # both
+        # Friday 15:59 to Monday 15:59 is 3 x 1440 minutes, plus the last candle's own minute.
+        (("2026-09-11T15:59:00-04:00",), 4321.0),
+        # Monday 09:30 to Tuesday 09:30 is 1440 minutes, plus one.
+        (("2026-09-15T09:30:00-04:00",), 1441.0),
+        # Friday 15:59 to Tuesday 09:30 is 4320 + 1051 minutes, plus one.
+        (("2026-09-11T15:59:00-04:00", "2026-09-15T09:30:00-04:00"), 5372.0),
     ],
 )
 def test_a_regular_session_files_the_span_to_a_candle_from_another_session(
@@ -1742,6 +1745,42 @@ def test_a_regular_session_files_the_span_to_a_candle_from_another_session(
 
     assert len(selected) == 390
     assert (span.covers, span.covered, span.requested) == (False, covered, 390.0)
+
+
+def test_a_reply_made_only_of_other_sessions_files_zero_rather_than_their_span():
+    """A fetch that kept no rows files zero covered, even with candles outside the bounds.
+
+    Counting the outside rows here would file the two neighbouring sessions' span, 5372 minutes,
+    as this session's coverage.
+    """
+    window = bar_window(
+        MINUTE_FREQ,
+        SessionClock(ManualClock(FIRST_NIGHT), weekday_sessions(MONDAY)).bounds(SESSION),
+    )
+    built = journal.bars_rows(
+        {
+            "candles": [
+                _candle_at(datetime.fromisoformat("2026-09-11T15:59:00-04:00")),
+                _candle_at(datetime.fromisoformat("2026-09-15T09:30:00-04:00")),
+            ],
+            "symbol": "SPY",
+            "empty": False,
+        },
+        ticker="SPY",
+        freq=MINUTE_FREQ,
+        instrument_id=1,
+        fetch_ts=FIRST_NIGHT,
+        fetch_end_ts=FIRST_NIGHT,
+        window_start=window.start,
+        window_end=window.end,
+        extended_hours=window.extended_hours,
+    )
+
+    selected = bars.select_session_rows(built, window)
+    span = bars.check_bar_span(built, selected, window)
+
+    assert selected == []
+    assert (span.covers, span.covered, span.requested) == (False, 0.0, 390.0)
 
 
 def test_the_minute_window_carries_the_regular_close_and_the_daily_one_none():
