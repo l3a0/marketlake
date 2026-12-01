@@ -263,7 +263,9 @@ DAILY_STAMP_ROLLOVER_HOUR = 18
 #
 # Set false, the response is the regular session and nothing else, with both ends landing exactly
 # on the window's own. That is what :func:`check_bar_span`'s ends rule asks for, so this produces
-# a fetch the check passes rather than one that fails by less.
+# a fetch the check passes rather than one that fails by less. That holds on a regular session. On
+# an early close the reply still runs to the regular close, which marketlake #1052 measured, and
+# :func:`bar_window` says how the window allows for it.
 #
 # The daily fetch leaves it unset. The flag decides what a ``freq=1m`` partition holds, and
 # setting it on the daily call would re-key every daily recording for no change in meaning.
@@ -605,7 +607,9 @@ def bar_window(freq: str, bounds, *, margin: timedelta = DAILY_WINDOW_MARGIN) ->
     2026-11-27, the day after Thanksgiving, which closed at 13:00. Asked for 09:30 to 13:00 with
     ``extended_hours=false``, Schwab returned candles from 09:30 to 15:59 for GLD, QQQ and SPY,
     clipped to its regular 09:30 to 16:00 hours rather than to the early close, and USO's reply
-    spanned 389 minutes. The candles from 13:00 on are after-hours trades. So the ``1m`` window
+    spanned 389 minutes. The candles from 13:00 on fall after the session's close. The 13:00
+    candle may carry the early close's auction, the way a 16:00 candle would on a regular day,
+    and a regular day's reply carries no 16:00 candle either. So the ``1m`` window
     also carries ``bounds.regular_close``, the regular schedule's close from the calendar.
     :func:`select_session_rows` drops the candles from the early close up to it, and
     :func:`check_bar_span` does not count them as outside the bounds. A candle before the open,
@@ -708,16 +712,16 @@ def select_session_rows(rows: Sequence[dict], window: BarWindow) -> list[dict]:
     response carrying none for that session lands no row for it, and the span check then
     refuses the fetch.
 
-    On ``1m`` the window is the session itself, so every candle inside it already belongs to
-    that session and this filters nothing. It still runs, because a response carrying a candle
-    from another session is exactly what the span check is there to refuse, and silently
-    keeping it would put another session's minute in this session's partition.
+    On ``1m`` the window is the session itself, so on a regular session every candle inside it
+    already belongs to that session and this filters nothing. It still runs, because a response
+    carrying a candle from another session is exactly what the span check is there to refuse, and
+    silently keeping it would put another session's minute in this session's partition.
 
     **On an early close it drops the candles from the early close up to the regular close.**
     The vendor clips a ``1m`` reply to its regular hours rather than to the early close, which
-    marketlake #1052 measured, so those candles are expected and are after-hours trades. They
-    never reach the partition. A candle at or after the regular close is kept, so the span check
-    sees it and refuses the fetch.
+    marketlake #1052 measured, so those candles are expected and fall after the session's close.
+    They never reach the partition. A candle at or after the regular close is kept, so the span
+    check sees it and refuses the fetch.
 
     The session each stamp names is :func:`bar_session`'s at the window's own frequency, so a
     daily candle is read by the rule :func:`daily_session_of` carries.
@@ -881,7 +885,8 @@ def check_bar_span(
     failure is short coverage. The daily wrapper sends ``period=20, periodType=year``, wider
     than any window this lake will ever ask for, so its failure is a response covering twenty
     years. A check that only refused short coverage would never see the second. So any row
-    outside the requested bounds refuses the fetch on either frequency.
+    outside the bounds the vendor clips to refuses the fetch on either frequency. On ``1m`` those
+    run from the open to the window's ``reply_end``, which is the regular close.
 
     The two numbers filed are minutes on ``1m`` and sessions on ``1d``, because
     ``report.Withheld`` types them as floats and a pair of instants does not fit the field.
@@ -948,7 +953,10 @@ def check_bar_span(
     requested = (window.end - window.start) / minute
     if not selected:
         return SpanCoverage(covers=False, covered=0.0, requested=requested)
-    stamps = [_instant(row) for row in selected]
+    # A refused fetch counts the rows outside the bounds too, for the reason the daily branch
+    # gives: a candle from another session never reaches ``selected``, and counting ``selected``
+    # alone would file full coverage on a bar that never landed.
+    stamps = [_instant(row) for row in [*selected, *outside]]
     first, last = min(stamps), max(stamps)
     covered = (last - first) / minute + 1
     ends_match = first == window.start and last + minute == window.end

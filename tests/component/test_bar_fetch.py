@@ -1567,15 +1567,15 @@ def test_an_early_close_reply_that_stops_at_the_early_close_lands_too(fixture_la
 
 
 @pytest.mark.parametrize(
-    "stray",
+    ("stray", "covered"),
     [
-        "2026-09-14T16:00:00-04:00",  # at the regular close
-        "2026-09-14T16:05:00-04:00",  # past it
-        "2026-09-14T09:29:00-04:00",  # before the open
+        ("2026-09-14T16:00:00-04:00", 391.0),  # at the regular close
+        ("2026-09-14T16:05:00-04:00", 396.0),  # past it
+        ("2026-09-14T09:29:00-04:00", 211.0),  # before the open
     ],
 )
 def test_an_early_close_still_refuses_a_candle_outside_the_regular_hours(
-    fixture_lake: FixtureLake, stray: str
+    fixture_lake: FixtureLake, stray: str, covered: float
 ):
     """A reply that ignored the bounds is still caught on an early close.
 
@@ -1596,20 +1596,24 @@ def test_an_early_close_still_refuses_a_candle_outside_the_regular_hours(
     assert held.finding.check == CHECK_BAR_SPAN
     assert held.finding.event == MINUTE_FREQ
     assert held.finding.against == 210.0, "minutes requested, open to the early close"
+    assert held.finding.computed == covered, "the filed span reaches the stray candle"
 
 
 @pytest.mark.parametrize(
-    "stray",
+    ("stray", "covered"),
     [
-        "2026-09-11T15:59:00-04:00",  # the session before's last minute
-        "2026-09-15T09:30:00-04:00",  # the session after's first minute
+        ("2026-09-11T15:59:00-04:00", 4141.0),  # the session before's last minute
+        ("2026-09-15T09:30:00-04:00", 1441.0),  # the session after's first minute
     ],
 )
 def test_an_early_close_refuses_a_candle_from_another_session(
-    fixture_lake: FixtureLake, stray: str
+    fixture_lake: FixtureLake, stray: str, covered: float
 ):
     """A candle from a neighbouring session never reaches the selection, so the ends rule cannot
     see it. Only the bounds check does, and it still refuses the fetch.
+
+    The filed span reaches that candle. Counted over the selection alone it would read 210
+    against 210, full coverage on a bar that never landed.
     """
     root = _lake(fixture_lake)
     reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET) + [
@@ -1621,6 +1625,7 @@ def test_an_early_close_refuses_a_candle_from_another_session(
     assert result.landed == ()
     (held,) = result.held
     assert held.finding.check == CHECK_BAR_SPAN
+    assert (held.finding.computed, held.finding.against) == (covered, 210.0)
 
 
 def test_an_early_close_reply_missing_its_last_minute_is_still_refused(fixture_lake: FixtureLake):
@@ -3108,18 +3113,23 @@ def test_the_ends_rule_holds_on_an_early_close(fixture_lake: FixtureLake):
     anywhere in ``lake.bars``. The ends rule compares two instants against that window's own
     bounds and never against 390, so nothing in it has to know the session was short.
 
-    **This tests the arithmetic, not the vendor.** Whether Schwab honours an early close under
-    ``extended_hours=false`` is unmeasured, and no early close has been fetched. That direction
-    fails closed: a response reaching past 12:59 lands outside the window and the check refuses.
-    The last half of this test drives exactly that, so the short window is shown to be doing work
-    rather than merely being accepted.
+    **Schwab does not honour an early close under ``extended_hours=false``.** Marketlake #1052
+    measured it on 2026-11-27: the reply ran on to 15:59, clipped to the regular close. So the
+    calendar here declares the regular close too, as the real one does. The last half drives a
+    reply that ran on to 15:59, which lands only once the selection has dropped its afternoon, and
+    one that reached the regular close, which the check still refuses.
     """
     from lake.session import SessionClock
     from tests.support.calendar import FakeCalendar, SessionTimes
 
     early_close = datetime.fromisoformat(f"{SESSION.isoformat()}T13:00:00-04:00")
+    regular_close = datetime.fromisoformat(f"{SESSION.isoformat()}T16:00:00-04:00")
     calendar = FakeCalendar(
-        {SESSION: SessionTimes(open=OPEN_ET, close=early_close, early_close=True)}
+        {
+            SESSION: SessionTimes(
+                open=OPEN_ET, close=early_close, early_close=True, regular_close=regular_close
+            )
+        }
     )
     bounds = SessionClock(ManualClock(FIRST_NIGHT), calendar).bounds(SESSION)
     window = bar_window(MINUTE_FREQ, bounds)
@@ -3128,21 +3138,30 @@ def test_the_ends_rule_holds_on_an_early_close(fixture_lake: FixtureLake):
     assert (window.end - window.start) == timedelta(minutes=210)
     assert window.extended_hours is MINUTE_EXTENDED_HOURS
 
-    def rows(last):
-        return [
-            {"bar_ts": OPEN_ET.isoformat(), "close": 648.5},
-            {"bar_ts": last.isoformat(), "close": SETTLED_CLOSE},
+    def rows(*lasts):
+        return [{"bar_ts": OPEN_ET.isoformat(), "close": 648.5}] + [
+            {"bar_ts": last.isoformat(), "close": SETTLED_CLOSE} for last in lasts
         ]
 
+    def judged(built):
+        selected = bars.select_session_rows(built, window)
+        return selected, bars.check_bar_span(built, selected, window)
+
     short = rows(early_close - timedelta(minutes=1))
-    covers = bars.check_bar_span(short, short, window)
+    selected, covers = judged(short)
     assert covers.covers is True
     assert (covers.covered, covers.requested) == (210.0, 210.0)
 
-    # A response that ran on to the regular close instead. The extra candle is outside the short
-    # window, so the fetch is refused rather than landing the afternoon the session did not have.
-    overran = rows(CLOSE_ET - timedelta(minutes=1))
-    assert bars.check_bar_span(overran, overran, window).covers is False
+    # A reply that ran on to 15:59, as the vendor's does. The afternoon is dropped, so the partition
+    # ends at 12:59 rather than carrying the hours the session did not have.
+    overran = rows(early_close - timedelta(minutes=1), regular_close - timedelta(minutes=1))
+    selected, covers = judged(overran)
+    assert covers.covers is True
+    assert [row["bar_ts"] for row in selected] == [row["bar_ts"] for row in short]
+
+    # A reply that reached the regular close ignored the bounds the vendor clips to, so it refuses.
+    reached = rows(early_close - timedelta(minutes=1), regular_close)
+    assert judged(reached)[1].covers is False
 
 
 def test_an_unrecognized_candle_field_overflows(fixture_lake: FixtureLake):
