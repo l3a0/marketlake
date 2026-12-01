@@ -1336,6 +1336,12 @@ run "runtime_read_policy_is_exactly_the_three_reads" {
     error_message = "The runtime's read policy is not on the backup bucket."
   }
 
+  # The ARNs name the runtime's accounts, which stay off GitHub.
+  assert {
+    condition     = issensitive(var.runtime_readers)
+    error_message = "runtime_readers is not sensitive, so a plan could print a runtime account."
+  }
+
   # A map iterates in key order, so paper's statements come first. Each role's account
   # is the principal, and the role's full ARN, path included, is the condition.
   assert {
@@ -1526,6 +1532,50 @@ run "a_single_character_wildcard_role_fails_validation" {
 
   variables {
     runtime_readers = { shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-dat?" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_thirteen_digit_account_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws:iam::1111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_role_arn_with_a_leading_space_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = " arn:aws:iam::111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+run "a_role_arn_in_another_partition_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = { paper = "arn:aws-cn:iam::111111111111:role/ithildin-paper-data" }
+  }
+
+  expect_failures = [var.runtime_readers]
+}
+
+# One good entry does not carry a bad one.
+run "one_bad_entry_beside_a_good_one_fails_validation" {
+  command = plan
+
+  variables {
+    runtime_readers = {
+      shadow = "arn:aws:iam::111111111111:role/ithildin-shadow-data"
+      paper  = "arn:aws:iam::222222222222:user/someone"
+    }
   }
 
   expect_failures = [var.runtime_readers]

@@ -467,9 +467,13 @@ def test_runtime_read_keys_follow_lake_paths() -> None:
     names the same sets in code. A ledger added to ``is_reader_file``, or a surface renamed,
     would leave the policy refusing a key the runtime's mirror asks for, and every decision
     would halt on the 403. S3's ``StringLike`` and a resource ARN's ``*`` both match across
-    ``/``, as ``fnmatch`` does. The lake's own prefix is ``lake``, the VM's upload target in
-    ``vm.tf``, and the live upload writes under it plus ``LIVE_SUFFIX``."""
+    ``/``, as ``fnmatch`` does. The lake's own prefix comes from the VM's upload target, the
+    ``marketlake:backup-target`` tag in ``vm.tf``, and the live upload writes under it plus
+    ``LIVE_SUFFIX``."""
     globs = _locals("live")["runtime_read_keys"]
+    target = _resources("live")["aws_instance.vm"]["tags"]["marketlake:backup-target"]
+    prefix = target.removeprefix("s3://${var.backup_bucket}/")
+    assert prefix and "/" not in prefix, target
 
     def granted(key: str) -> bool:
         return any(fnmatch.fnmatchcase(key, glob) for glob in globs)
@@ -502,17 +506,17 @@ def test_runtime_read_keys_follow_lake_paths() -> None:
             or paths.parse_bars_rel(rel) is not None
         )
         assert reads, f"{rel} is no longer a key a reader reads, so this test's list is stale"
-        assert granted(f"lake/{rel}"), f"lake/{rel} is a reader's key the policy refuses"
+        assert granted(f"{prefix}/{rel}"), f"{prefix}/{rel} is a reader's key the policy refuses"
     for rel in refused_rels:
         assert not paths.is_reader_file(rel), f"{rel} is now a reader file"
-        assert not granted(f"lake/{rel}"), f"lake/{rel} is granted, and no reader reads it"
+        assert not granted(f"{prefix}/{rel}"), f"{prefix}/{rel} is granted, and no reader reads it"
 
     segment = (
         f"{paths.JOURNAL_DIR}/date=2026-08-26/surface=quotes/ticker=SPY/"
         "seg-20260826T133000Z-4242.arrows"
     )
     assert paths.parse_segment_rel(segment) is not None
-    live = f"lake{live_upload.LIVE_SUFFIX}"
+    live = f"{prefix}{live_upload.LIVE_SUFFIX}"
     assert granted(f"{live}/{segment}"), "the live segments are refused"
     assert not granted(f"{live}/manifest.jsonl"), "the live prefix is granted beyond its segments"
 
