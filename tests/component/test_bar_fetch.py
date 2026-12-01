@@ -1701,14 +1701,15 @@ def test_a_regular_session_keeps_every_candle_and_refuses_one_at_the_close(stray
 
 
 @pytest.mark.parametrize(
-    ("stray", "covered"),
+    ("strays", "covered"),
     [
-        ("2026-09-11T15:59:00-04:00", 4321.0),  # the session before's last minute
-        ("2026-09-15T09:30:00-04:00", 1441.0),  # the session after's first minute
+        (("2026-09-11T15:59:00-04:00",), 4321.0),  # the session before's last minute
+        (("2026-09-15T09:30:00-04:00",), 1441.0),  # the session after's first minute
+        (("2026-09-11T15:59:00-04:00", "2026-09-15T09:30:00-04:00"), 5372.0),  # both
     ],
 )
 def test_a_regular_session_files_the_span_to_a_candle_from_another_session(
-    stray: str, covered: float
+    strays: tuple[str, ...], covered: float
 ):
     """A refused fetch on a regular session files a span that reaches the stray candle too.
 
@@ -1722,7 +1723,7 @@ def test_a_regular_session_files_the_span_to_a_candle_from_another_session(
     built = journal.bars_rows(
         {
             "candles": _dense_minute_candles(OPEN_ET, CLOSE_ET)
-            + [_candle_at(datetime.fromisoformat(stray))],
+            + [_candle_at(datetime.fromisoformat(stray)) for stray in strays],
             "symbol": "SPY",
             "empty": False,
         },
