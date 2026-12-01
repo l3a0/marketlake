@@ -1581,7 +1581,9 @@ def test_an_early_close_still_refuses_a_candle_outside_the_regular_hours(
 
     Only the candles from the early close up to the regular close are expected. One at or after
     the regular close, or before the open, means the vendor did not clip to the hours the flag
-    asks for, and the fetch is refused under the span check with nothing landed.
+    asks for, and the fetch is refused under the span check with nothing landed. The selection
+    keeps such a candle, so it is the ends rule that refuses it. A candle from another session is
+    the one only the bounds check sees, and the test after this drives it.
     """
     root = _lake(fixture_lake)
     reply = _dense_minute_candles(OPEN_ET, REGULAR_CLOSE_ET) + [
@@ -1663,8 +1665,9 @@ def test_a_regular_session_keeps_every_candle_and_refuses_one_at_the_close(stray
     """On a regular session the regular close is the equity close, so nothing is dropped.
 
     The window builder reads the regular close off the bounds, and on a regular session it
-    equals the equity close. A 16:00 candle is still outside the bounds and refuses the fetch,
-    and a 13:00 candle is an ordinary minute of the session that the selection keeps.
+    equals the equity close. A 16:00 candle is kept by the selection, so it moves the last stamp
+    past 15:59 and the ends rule refuses the fetch. A 13:00 candle is an ordinary minute of the
+    session that the selection keeps.
     """
     calendar = weekday_sessions(MONDAY)
     window = bar_window(

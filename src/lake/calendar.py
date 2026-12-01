@@ -148,7 +148,7 @@ class ExchangeCalendar:
             if start is None or pd.Timestamp(start) <= session:
                 at = close_time
         if at is None:
-            raise NotASession(day)
+            raise ValueError(f"{day.isoformat()} falls before every regular close on the schedule")
         closes_on = day + timedelta(days=self._cal.close_offset)
         local = datetime.combine(closes_on, at, tzinfo=ZoneInfo(str(self._cal.tz)))
         return local.astimezone(MARKET_TZ)
