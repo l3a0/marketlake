@@ -37,6 +37,24 @@ def test_fake_calendar_reports_declared_sessions():
     assert cal.option_close(EARLY_CLOSE) == early_close + OPTION_CLOSE_OFFSET
 
 
+def test_fake_calendar_regular_close_defaults_to_the_close_unless_declared():
+    early_open = datetime(2026, 11, 27, 9, 30, tzinfo=UTC)
+    early_close = datetime(2026, 11, 27, 13, 0, tzinfo=UTC)
+    regular_close = datetime(2026, 11, 27, 16, 0, tzinfo=UTC)
+    declared = FakeCalendar(
+        {
+            EARLY_CLOSE: SessionTimes(
+                open=early_open, close=early_close, early_close=True, regular_close=regular_close
+            )
+        }
+    )
+    undeclared = FakeCalendar({EARLY_CLOSE: SessionTimes(open=early_open, close=early_close)})
+    assert declared.regular_close(EARLY_CLOSE) == regular_close
+    assert undeclared.regular_close(EARLY_CLOSE) == early_close
+    with pytest.raises(NotASession):
+        declared.regular_close(WEEKEND)
+
+
 def test_fake_calendar_refuses_a_non_session():
     cal = FakeCalendar({})
     with pytest.raises(NotASession):

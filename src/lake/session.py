@@ -102,6 +102,7 @@ class SessionBounds:
     option_close_deadline: datetime  # close+5, the option-close guard window end
     compaction: datetime  # close+15, when the compaction job runs
     early_close: bool
+    regular_close: datetime  # the regular schedule's close, later than equity_close on a half-day
 
 
 class SessionClock:
@@ -137,6 +138,7 @@ class SessionClock:
             option_close_deadline=option_close + OPTION_CLOSE_GUARD,
             compaction=option_close + COMPACTION_DELAY,
             early_close=self._calendar.is_early_close(day),
+            regular_close=self._calendar.regular_close(day),
         )
 
     def close_tag_at(self, slot: datetime) -> str | None:
