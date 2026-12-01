@@ -3246,9 +3246,15 @@ applied policy hold one map. While they differ, a CI apply plans a change to
 was, though the plan's other changes still apply.
 
 Two guards remain, and neither is new. The owner's admin session is what stands between a
-session on the laptop and the policy, as it already is for the bucket's versioning. And an
-approved apply can still recreate the instance role with any trust and policy, which the
-design's infrastructure prices name, so the review and the approval stay the guard on that.
+session on the laptop and the policy, as it already is for the bucket's versioning. The
+deny list in `.claude/settings.json` refuses a session the commands that write the bucket's
+policy, versioning, lifecycle, public access block, ACL, ownership or Object Lock, that
+delete objects, and `tofu apply` and `tofu destroy`. It reads command text only, so a
+command built another way, or a call through an SDK or a tool, gets past it. It leaves the
+admin profile's reads and the VM's start to the skills that use them, `reauth-vm` and
+`open-vm-dashboard`. And an approved apply can still recreate the instance role with any
+trust and policy, which the design's infrastructure prices name, so the review and the
+approval stay the guard on that.
 
 ### The owner's steps, in order
 
