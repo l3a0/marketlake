@@ -20,7 +20,11 @@ manages, called its state, and both states sit in one S3 bucket under separate k
    deploy role can only ask the VM to deploy a commit, and only the `deploy` environment
    on `main` may assume it. A fourth role, `marketlake-scheduler`, can only start the VM,
    and only EventBridge Scheduler, for a schedule in the account's `default` group, may
-   assume it ([#867](https://github.com/l3a0/marketlake/issues/867)). CI cannot apply the
+   assume it ([#867](https://github.com/l3a0/marketlake/issues/867)). A fifth role,
+   `marketlake-key-read-drill`, may only try to read an ithildin-runtime broker key, and
+   only the owner's `ithildin-owner` sign-in may assume it, as
+   [The broker key drill's role](#the-broker-key-drills-role) says
+   ([#1060](https://github.com/l3a0/marketlake/issues/1060)). CI cannot apply the
    configuration that creates them, so the owner applies this one from the laptop.
 2. `infra/live/` holds the backup bucket and its policy, which lets each ithildin-runtime
    environment's data worker read the lake, the instance role `marketlake-instance` with its
@@ -43,7 +47,7 @@ The laptop also applies any change the apply role may not make, such as the back
 bucket's versioning or its policy, or a role's trust policy. A trust policy says who may assume the
 role, that is, take on its permissions.
 
-This repository is public, so every value below appears as a placeholder. Six values
+This repository is public, so every value below appears as a placeholder. Seven values
 stay out of every tracked file, every issue and every comment.
 
 1. The account id, which step 2 prints and no command below needs.
@@ -59,6 +63,10 @@ stay out of every tracked file, every issue and every comment.
    ([#1051](https://github.com/l3a0/marketlake/issues/1051)). Like the owner's address,
    they stay readable to the plan role, whose `ReadOnlyAccess` reads the bucket's policy,
    so an edited workflow on a branch could print them.
+7. `<ithildin-owner-arn>`, the ARN of the IAM user the owner signs in as in
+   ithildin-runtime's management account, which names that account
+   ([#1060](https://github.com/l3a0/marketlake/issues/1060)). Like the role ARNs above, it
+   stays readable to the plan role, which reads the drill role's trust.
 
 The rest are read when they are needed.
 
@@ -229,10 +237,12 @@ are unique across all of AWS, so a common name may be taken.
 printf 'bucket = "%s"\n' "<state-bucket>" > ~/.config/marketlake/infra/bootstrap.tfbackend
 ```
 
-`bootstrap.tfvars` holds the four values the bootstrap needs. The recorded run wrote
-the first three, and [#912](https://github.com/l3a0/marketlake/issues/912) added
-`billing_bucket`, the last line. Choose a new name for `<billing-bucket>`, as for the
-state bucket.
+`bootstrap.tfvars` holds the five values the bootstrap needs. The recorded run wrote
+the first three, [#912](https://github.com/l3a0/marketlake/issues/912) added
+`billing_bucket`, and [#1060](https://github.com/l3a0/marketlake/issues/1060) added
+`key_read_drill_principal`, the last line, which
+[The broker key drill's role](#the-broker-key-drills-role) reads. Choose a new name for
+`<billing-bucket>`, as for the state bucket.
 
 ```bash
 cat > ~/.config/marketlake/infra/bootstrap.tfvars <<'EOF'
@@ -240,6 +250,7 @@ state_bucket               = "<state-bucket>"
 backup_bucket              = "<backup-bucket>"
 adopt_github_oidc_provider = false
 billing_bucket             = "<billing-bucket>"
+key_read_drill_principal   = "<ithildin-owner-arn>"
 EOF
 ```
 
@@ -340,7 +351,7 @@ Plan it, and read the plan before applying anything.
 AWS_PROFILE=marketlake-admin tofu -chdir="$HOME/marketlake-infra-<n>/infra/bootstrap" plan -var-file="$HOME/.config/marketlake/infra/bootstrap.tfvars"
 ```
 
-On a first run today the plan imports the state bucket and creates thirteen resources.
+On a first run today the plan imports the state bucket and creates fifteen resources.
 
 1. The state bucket's versioning.
 2. The GitHub OIDC provider.
@@ -358,9 +369,12 @@ On a first run today the plan imports the state bucket and creates thirteen reso
 12. The scheduler role, which [#867](https://github.com/l3a0/marketlake/issues/867)
     added.
 13. The scheduler role's inline policy.
+14. The drill role, `marketlake-key-read-drill`, which
+    [#1060](https://github.com/l3a0/marketlake/issues/1060) added.
+15. The drill role's inline policy.
 
 When step 3 found an existing provider, the plan imports the provider instead of creating
-it, so it shows two imports and twelve creates. The plan destroys nothing. A later run,
+it, so it shows two imports and fourteen creates. The plan destroys nothing. A later run,
 against state that already exists, plans only what the pull request changes. Treat a plan
 that destroys anything as coming from a stale checkout until shown otherwise.
 
@@ -3368,6 +3382,97 @@ A secret cannot be read back. The applied map is in the bucket's policy, which s
    gh secret delete RUNTIME_READERS --repo l3a0/marketlake
    ```
 
+## The broker key drill's role
+
+ithildin-runtime keeps each environment's broker key in that environment's own AWS
+account, and its drill "Reading the broker key" shows that no principal but execution's
+role can read it. The drill's step from another account needs a role there that is allowed
+to try the read, so that a refusal can only come from the key's account. A role whose own
+policy grants no `ssm:` read is refused by this account first, with the same
+`AccessDeniedException`, and the drill would pass while testing nothing.
+`marketlake-key-read-drill` is that role for this account
+([#1060](https://github.com/l3a0/marketlake/issues/1060)). The drill's side is
+[Drill reading the broker key](https://github.com/l3a0/ithildin-runtime/blob/main/docs/what-a-person-runs.md#drill-reading-the-broker-key)
+in ithildin-runtime.
+
+**Table:** What the drill role holds
+
+| Part | What it says |
+| --- | --- |
+| Trust | the account that holds `<ithildin-owner-arn>`, as long as the caller is that user, by `aws:PrincipalArn` |
+| Allow | `ssm:GetParameter`, `ssm:GetParameters` and `ssm:GetParameterHistory` on `/ithildin/*/broker/key` in any account and any region |
+| Deny | every `kms:` and `sts:` action, so it decrypts nothing and assumes no other role |
+
+The trust names `ithildin-owner` because AWS refuses an assume from a root sign-in, and
+the owner's sign-in to this account under `marketlake-admin` is its root user.
+`ithildin-owner` signs in through the browser with MFA and keeps no key on disk. So no CI
+role, no session using `marketlake-command` and no role in this account can assume it.
+The role lives in the bootstrap, so no CI apply can write its policy.
+
+### The owner's steps for the drill role, in order
+
+1. Sign in as `ithildin-owner` and add its ARN to `bootstrap.tfvars`. Expect the second
+   command to print an ARN that ends `:user/ithildin-owner` before the third appends it.
+
+   ```bash
+   aws login --profile ithildin-owner
+   ```
+
+   ```bash
+   aws sts get-caller-identity --profile ithildin-owner --query Arn --output text
+   ```
+
+   ```bash
+   printf 'key_read_drill_principal   = "%s"\n' "$(aws sts get-caller-identity --profile ithildin-owner --query Arn --output text)" >> ~/.config/marketlake/infra/bootstrap.tfvars
+   ```
+
+2. Apply the bootstrap from the pull request's branch, as
+   [Changing the bootstrap](#changing-the-bootstrap) says. Expect
+   `Plan: 2 to add, 0 to change, 0 to destroy`, which are the role and its policy.
+3. In ithildin-runtime's management account, give `ithildin-owner` an inline policy named
+   `assume-marketlake-key-read-drill`, beside its `assume-paper-admin`. An assume across
+   accounts needs a grant on both sides, so without it the trust matches the user and the
+   assume is still refused.
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": "sts:AssumeRole",
+       "Resource": "arn:aws:iam::<this account id>:role/marketlake-key-read-drill"
+     }]
+   }
+   ```
+
+4. Add a profile to `~/.aws/config` that assumes the role from `ithildin-owner`, in the
+   form of the drill's profile for the test account.
+
+   ```ini
+   [profile marketlake-key-read-drill]
+   role_arn = arn:aws:iam::<this account id>:role/marketlake-key-read-drill
+   source_profile = ithildin-owner
+   region = us-east-1
+   ```
+
+5. Check the assume. Expect an ARN that starts
+   `arn:aws:sts::<this account id>:assumed-role/marketlake-key-read-drill/`.
+
+   ```bash
+   aws sts get-caller-identity --profile marketlake-key-read-drill --query Arn --output text
+   ```
+
+The drill's `outside` step then runs with `--profile marketlake-key-read-drill`, once for
+each environment's key, and expects three lines that start `held` and `exit 0`.
+
+### Remove the drill role
+
+Delete both resources from `infra/bootstrap/roles.tf` and the variable from
+`infra/bootstrap/variables.tf` in a pull request, and apply the bootstrap as in step 2.
+Then delete the `key_read_drill_principal` line, the profile, and the inline policy on
+`ithildin-owner`. Deleting the policy on `ithildin-owner` alone stops every assume at
+once.
+
 ## Bootstrap changes already known
 
 [#867](https://github.com/l3a0/marketlake/issues/867) added the role `marketlake-scheduler`, the
@@ -3390,6 +3495,11 @@ variable `billing_bucket` and changed both CI roles.
    action, so without it every plan after the export exists fails at refresh.
 
 [The cost and usage export](#the-cost-and-usage-export) gives the order of its steps.
+
+[#1060](https://github.com/l3a0/marketlake/issues/1060), on the MVP 4 path, added the
+variable `key_read_drill_principal` and the role `marketlake-key-read-drill` with its
+policy. It changed neither CI role.
+[The broker key drill's role](#the-broker-key-drills-role) gives the order of its steps.
 
 [#704](https://github.com/l3a0/marketlake/issues/704) is deferred. If it is taken up, it
 changes `infra/bootstrap/`, where the apply role's trust in `roles.tf` grows to accept a

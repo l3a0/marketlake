@@ -1,7 +1,8 @@
-# Four roles. Three are assumed through GitHub's OIDC provider: the plan role, the apply
+# Five roles. Three are assumed through GitHub's OIDC provider: the plan role, the apply
 # role, and the deploy role that .github/workflows/deploy.yml uses (#676). EventBridge
 # Scheduler assumes the fourth, the scheduler role, to start the VM once #868's stop is
-# switched on (#867).
+# switched on (#867). The owner assumes the fifth, the drill role, from ithildin-runtime's
+# management account (#1060).
 # Every policy is a jsonencode() literal rather than an aws_iam_policy_document, because
 # under tofu test's mock provider that data source returns a random string and no test
 # could read the document. The statements are written out in full in each role, rather
@@ -584,6 +585,66 @@ resource "aws_iam_role_policy" "scheduler" {
         Condition = {
           StringEquals = { "aws:ResourceTag/marketlake:host" = "capture" }
         }
+      },
+    ]
+  })
+}
+
+# -- the drill role -----------------------------------------------------------------
+
+# l3a0/ithildin-runtime's drill "Reading the broker key" assumes this role to show that
+# marketlake's account is refused every read of each ithildin environment's broker key
+# (#1060). Its trust names one principal, the IAM user in ithildin's management account
+# that the owner signs in as with `aws login`, because AWS refuses an assume from a root
+# sign-in and this account's owner sign-in is its root user. No CI role, service or
+# principal in this account may assume it. It lives here rather than in infra/live so no
+# apply a session may approve can write its policy. The trust names the user's account as
+# principal and the user by aws:PrincipalArn, as infra/live/command.tf does, so a
+# recreated user still matches and the trust applies before the user's grant exists.
+resource "aws_iam_role" "key_read_drill" {
+  name = "marketlake-key-read-drill"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::${split(":", var.key_read_drill_principal)[4]}:root" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        ArnEquals = { "aws:PrincipalArn" = var.key_read_drill_principal }
+      }
+    }]
+  })
+}
+
+# The three reads the drill tries from another account, on any account's broker key. A
+# role this policy did not allow would be refused by this account first, and AWS answers
+# that refusal with the same AccessDeniedException, so the drill would read a pass that
+# tested nothing. The account and region stay wildcards for that reason. The Deny keeps
+# the role from decrypting anything or assuming any other role, whatever a key policy or
+# another role's trust allows. sts:GetCallerIdentity answers under any Deny.
+resource "aws_iam_role_policy" "key_read_drill" {
+  name = "try-the-broker-key-reads"
+  role = aws_iam_role.key_read_drill.name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "TryTheBrokerKeyReads"
+        Effect = "Allow"
+        Action = [
+          "ssm:GetParameter",
+          "ssm:GetParameterHistory",
+          "ssm:GetParameters",
+        ]
+        Resource = ["arn:aws:ssm:*:*:parameter/ithildin/*/broker/key"]
+      },
+      {
+        Sid      = "DenyDecryptAndAssume"
+        Effect   = "Deny"
+        Action   = ["kms:*", "sts:*"]
+        Resource = ["*"]
       },
     ]
   })

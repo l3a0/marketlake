@@ -16,6 +16,8 @@ variables {
   backup_bucket  = "example-lake-backup"
   billing_bucket = "example-billing"
   adopt_existing = false
+
+  key_read_drill_principal = "arn:aws:iam::111111111111:user/ithildin-owner"
 }
 
 run "trust_policies_match_the_oidc_subjects" {
@@ -183,6 +185,7 @@ run "no_allow_grants_a_forbidden_action" {
         jsondecode(aws_iam_role_policy.apply.policy).Statement,
         jsondecode(aws_iam_role_policy.deploy.policy).Statement,
         jsondecode(aws_iam_role_policy.scheduler.policy).Statement,
+        jsondecode(aws_iam_role_policy.key_read_drill.policy).Statement,
         ) : s.Effect == "Allow" && (
         can(s.NotAction)
         || length(setintersection(toset(flatten([s.Action])), toset([
@@ -617,6 +620,92 @@ run "policies_are_exactly_the_reviewed_statements" {
     condition     = aws_iam_role_policy.scheduler.role == aws_iam_role.scheduler.name
     error_message = "The scheduler policy is not on marketlake-scheduler."
   }
+}
+
+# The drill role in roles.tf (#1060). Its trust names only the user in ithildin-runtime's
+# management account, and its policy only tries the three reads of a broker key. The user's
+# account is not the mock's, so a trust that named this account would fail here.
+run "drill_role_is_exactly_the_reviewed_role" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.key_read_drill.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { AWS = "arn:aws:iam::111111111111:root" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:user/ithildin-owner" }
+      }
+    }]
+    error_message = "The drill role's trust is not exactly the one user that key_read_drill_principal names."
+  }
+
+  assert {
+    condition     = aws_iam_role.key_read_drill.name == "marketlake-key-read-drill"
+    error_message = "The drill role is not named marketlake-key-read-drill."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.key_read_drill.policy) == {
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Sid    = "TryTheBrokerKeyReads"
+          Effect = "Allow"
+          Action = [
+            "ssm:GetParameter",
+            "ssm:GetParameterHistory",
+            "ssm:GetParameters",
+          ]
+          Resource = ["arn:aws:ssm:*:*:parameter/ithildin/*/broker/key"]
+        },
+        {
+          Sid      = "DenyDecryptAndAssume"
+          Effect   = "Deny"
+          Action   = ["kms:*", "sts:*"]
+          Resource = ["*"]
+        },
+      ]
+    }
+    error_message = "The drill role's policy is not exactly the three broker key reads, with every kms: and sts: action denied."
+  }
+
+  assert {
+    condition     = aws_iam_role_policy.key_read_drill.role == aws_iam_role.key_read_drill.name
+    error_message = "The drill policy is not on marketlake-key-read-drill."
+  }
+}
+
+# A role's ARN, an account's root and a bare account id would each put a different
+# principal, or no principal, in the trust.
+run "a_drill_principal_that_is_not_a_user_fails_validation" {
+  command = plan
+
+  variables {
+    key_read_drill_principal = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
+  }
+
+  expect_failures = [var.key_read_drill_principal]
+}
+
+run "an_account_root_is_not_a_drill_principal" {
+  command = plan
+
+  variables {
+    key_read_drill_principal = "arn:aws:iam::111111111111:root"
+  }
+
+  expect_failures = [var.key_read_drill_principal]
+}
+
+run "an_account_id_is_not_a_drill_principal" {
+  command = plan
+
+  variables {
+    key_read_drill_principal = "111111111111"
+  }
+
+  expect_failures = [var.key_read_drill_principal]
 }
 
 run "state_bucket_and_oidc_provider" {

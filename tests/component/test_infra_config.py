@@ -4,14 +4,15 @@
 
 1. ``prevent_destroy``. A test refuses destroy-mode plans, and ``tofu show -json`` omits
    ``lifecycle``, so removing the line leaves every ``tofu test`` run green.
-2. Every policy attached to each of the bootstrap's four roles, the plan, apply,
-   deploy and scheduler roles. An assert names the attachments it knows about, so a
+2. Every policy attached to each of the bootstrap's five roles, the plan, apply,
+   deploy, scheduler and drill roles. An assert names the attachments it knows about, so a
    second attachment of the same type passes it. The plan role is trusted on every pull
    request from a branch here with no approval, so any write it gains lets an unreviewed
    branch change the account. The deploy role carries no ``ReadOnlyAccess``, so an
    attachment there would widen it past the one document it may send. Any grant the
    scheduler role gains can be called through Scheduler's universal target by a schedule
-   the apply role writes (#865). No role may set a permissions boundary, which would cap
+   the apply role writes (#865). The drill role's one policy may try only a broker
+   key's three reads (#1060). No role may set a permissions boundary, which would cap
    it below its policy and fail its calls, or a path, which would move the ARN that
    infra/live, the PassRole grants and the workflows name.
 3. Whether the live backend's key is the one the apply role may write. A mismatch
@@ -597,7 +598,7 @@ def test_live_roles_leave_their_policies_to_separate_resources() -> None:
 def test_bootstrap_roles_carry_exactly_their_policies() -> None:
     resources = _resources("bootstrap")
     roles = sorted(a.split(".")[1] for a in resources if a.startswith("aws_iam_role."))
-    assert roles == ["apply", "deploy", "plan", "scheduler"]
+    assert roles == ["apply", "deploy", "key_read_drill", "plan", "scheduler"]
     for role in roles:
         body = resources[f"aws_iam_role.{role}"]
         assert "managed_policy_arns" not in body and "inline_policy" not in body
@@ -623,10 +624,11 @@ def test_bootstrap_roles_carry_exactly_their_policies() -> None:
             inline.setdefault(role, []).append(_jsonencode_argument(body["policy"])["Statement"])
 
     assert sorted(attached) == [("apply", READ_ONLY), ("plan", READ_ONLY)]
-    assert sorted(inline) == ["apply", "deploy", "plan", "scheduler"]
+    assert sorted(inline) == ["apply", "deploy", "key_read_drill", "plan", "scheduler"]
     assert len(inline["apply"]) == 1
     assert len(inline["deploy"]) == 1
     assert len(inline["scheduler"]) == 1
+    assert len(inline["key_read_drill"]) == 1
     # The plan role holds one policy of Denies, and one Allow that reads the cost export's
     # definition, which every plan's refresh needs and ReadOnlyAccess lacks (#912). Any
     # other Allow would reach a pull request from an unreviewed branch.
@@ -645,6 +647,23 @@ def test_bootstrap_roles_carry_exactly_their_policies() -> None:
                 ],
             }
         ]
+    ]
+    # The drill role tries the three reads of a broker key and nothing else, and its Deny
+    # leaves it no decryption and no other role (#1060). A widened read here would reach
+    # the owner's sign-in in ithildin-runtime's management account.
+    assert inline["key_read_drill"][0] == [
+        {
+            "Sid": "TryTheBrokerKeyReads",
+            "Effect": "Allow",
+            "Action": ["ssm:GetParameter", "ssm:GetParameterHistory", "ssm:GetParameters"],
+            "Resource": ["arn:aws:ssm:*:*:parameter/ithildin/*/broker/key"],
+        },
+        {
+            "Sid": "DenyDecryptAndAssume",
+            "Effect": "Deny",
+            "Action": ["kms:*", "sts:*"],
+            "Resource": ["*"],
+        },
     ]
     deploy_effects = [statement["Effect"] for statement in inline["deploy"][0]]
     assert deploy_effects and set(deploy_effects) == {"Allow"}
