@@ -162,7 +162,8 @@ Production code lives under `src/lake`. Tests and their fakes live under `tests`
   stub the Cost panel's page test runs the dashboard's script against.
 - `infra/bootstrap` is the OpenTofu configuration CI needs before it can run: the bucket
   that holds the infrastructure's state, GitHub's OIDC provider, the plan, apply and
-  deploy roles, and the scheduler role the start schedules pass. The plan and apply roles
+  deploy roles, the scheduler role the start schedules pass, and the role
+  ithildin-runtime's broker key drill reads from. The plan and apply roles
   carry the grants that create and read the cost and usage export and deny reads of its
   objects. The owner applies it from the laptop.
 - `infra/live` is the configuration CI applies: the backup bucket, the instance role,

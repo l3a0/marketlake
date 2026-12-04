@@ -44,3 +44,14 @@ variable "adopt_github_oidc_provider" {
   default     = false
   nullable    = false
 }
+
+variable "key_read_drill_principal" {
+  description = "The ARN of the IAM user, in ithildin-runtime's management account, that alone may assume marketlake-key-read-drill."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:user/([A-Za-z0-9+=,.@_-]+/)*[A-Za-z0-9+=,.@_-]+$", var.key_read_drill_principal))
+    error_message = "key_read_drill_principal must be an IAM user's ARN."
+  }
+}
