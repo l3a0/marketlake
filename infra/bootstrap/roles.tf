@@ -601,6 +601,8 @@ resource "aws_iam_role_policy" "scheduler" {
 # apply a session may approve can write its policy. The trust names the user's account as
 # principal and the user by aws:PrincipalArn, as infra/live/command.tf does, so a
 # recreated user still matches and the trust applies before the user's grant exists.
+# The precondition refuses a user in this account, such as marketlake-command, whose
+# long-lived key on the laptop any session could use.
 resource "aws_iam_role" "key_read_drill" {
   name = "marketlake-key-read-drill"
 
@@ -615,14 +617,23 @@ resource "aws_iam_role" "key_read_drill" {
       }
     }]
   })
+
+  lifecycle {
+    precondition {
+      condition     = split(":", var.key_read_drill_principal)[4] != local.account_id
+      error_message = "key_read_drill_principal names a user in this account, and only the owner's sign-in in ithildin-runtime's management account may assume the drill role."
+    }
+  }
 }
 
 # The three reads the drill tries from another account, on any account's broker key. A
 # role this policy did not allow would be refused by this account first, and AWS answers
 # that refusal with the same AccessDeniedException, so the drill would read a pass that
-# tested nothing. The account and region stay wildcards for that reason. The Deny keeps
+# tested nothing. The account and region are wildcards because marketlake holds none of
+# the runtime's account ids, and its regions are the runtime's to choose. The Deny keeps
 # the role from decrypting anything or assuming any other role, whatever a key policy or
-# another role's trust allows. sts:GetCallerIdentity answers under any Deny.
+# another role's trust allows. sts:GetCallerIdentity answers under any Deny, and the
+# drill reads with WithDecryption false, so the Deny decides none of its answers.
 resource "aws_iam_role_policy" "key_read_drill" {
   name = "try-the-broker-key-reads"
   role = aws_iam_role.key_read_drill.name

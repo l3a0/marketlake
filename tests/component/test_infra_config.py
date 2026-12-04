@@ -576,6 +576,18 @@ def test_bootstrap_bucket_variables_have_no_default() -> None:
     assert sorted(found) == ["backup_bucket", "billing_bucket", "state_bucket"], found
 
 
+def test_drill_principal_has_no_default() -> None:
+    """A default would let a forgotten ``bootstrap.tfvars`` line plan clean, with the drill
+    role trusting whatever user the default names (#1060). The tests set the principal for
+    every run, so no ``tofu test`` run would notice one."""
+    with (INFRA / "bootstrap" / "variables.tf").open() as f:
+        parsed = hcl2.load(f, serialization_options=_OPTIONS)
+    bodies = [b[n] for b in parsed["variable"] for n in b if n == "key_read_drill_principal"]
+    assert len(bodies) == 1, bodies
+    assert "default" not in bodies[0]
+    assert bodies[0].get("nullable") is False, bodies[0]
+
+
 def test_live_roles_leave_their_policies_to_separate_resources() -> None:
     """``managed_policy_arns`` and ``inline_policy`` on a role manage its policies
     exclusively, so on every apply they detach a managed policy or delete an inline one

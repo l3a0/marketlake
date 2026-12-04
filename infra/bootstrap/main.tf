@@ -1,8 +1,9 @@
 # What CI needs before it can run: the state bucket, GitHub's OIDC provider, and the
 # plan, apply and deploy roles, with the scheduler role that infra/live's start schedules
 # pass (#867), and the role ithildin-runtime's broker key drill reads from (#1060). The
-# owner applies this from the laptop, because the CI it creates cannot apply it. infra/README.md carries the runbook, and docs/design.md's "Infrastructure,
-# defined" carries the reasoning.
+# owner applies this from the laptop, because the CI it creates cannot apply it.
+# infra/README.md carries the runbook, and docs/design.md's "Infrastructure, defined"
+# carries the reasoning.
 
 terraform {
   required_version = "~> 1.13"

@@ -17,7 +17,7 @@ variables {
   billing_bucket = "example-billing"
   adopt_existing = false
 
-  key_read_drill_principal = "arn:aws:iam::111111111111:user/ithildin-owner"
+  key_read_drill_principal = "arn:aws:iam::222222222222:user/ithildin-owner"
 }
 
 run "trust_policies_match_the_oidc_subjects" {
@@ -631,10 +631,10 @@ run "drill_role_is_exactly_the_reviewed_role" {
   assert {
     condition = jsondecode(aws_iam_role.key_read_drill.assume_role_policy).Statement == [{
       Effect    = "Allow"
-      Principal = { AWS = "arn:aws:iam::111111111111:root" }
+      Principal = { AWS = "arn:aws:iam::222222222222:root" }
       Action    = "sts:AssumeRole"
       Condition = {
-        ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::111111111111:user/ithildin-owner" }
+        ArnEquals = { "aws:PrincipalArn" = "arn:aws:iam::222222222222:user/ithildin-owner" }
       }
     }]
     error_message = "The drill role's trust is not exactly the one user that key_read_drill_principal names."
@@ -682,7 +682,7 @@ run "a_drill_principal_that_is_not_a_user_fails_validation" {
   command = plan
 
   variables {
-    key_read_drill_principal = "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole"
+    key_read_drill_principal = "arn:aws:iam::222222222222:role/OrganizationAccountAccessRole"
   }
 
   expect_failures = [var.key_read_drill_principal]
@@ -692,17 +692,29 @@ run "an_account_root_is_not_a_drill_principal" {
   command = plan
 
   variables {
-    key_read_drill_principal = "arn:aws:iam::111111111111:root"
+    key_read_drill_principal = "arn:aws:iam::222222222222:root"
   }
 
   expect_failures = [var.key_read_drill_principal]
+}
+
+# A user in this account, such as marketlake-command, holds a long-lived key on the laptop
+# that any session can use. The mock's account is 000000000000.
+run "a_user_in_this_account_is_not_a_drill_principal" {
+  command = plan
+
+  variables {
+    key_read_drill_principal = "arn:aws:iam::000000000000:user/marketlake-command"
+  }
+
+  expect_failures = [aws_iam_role.key_read_drill]
 }
 
 run "an_account_id_is_not_a_drill_principal" {
   command = plan
 
   variables {
-    key_read_drill_principal = "111111111111"
+    key_read_drill_principal = "222222222222"
   }
 
   expect_failures = [var.key_read_drill_principal]

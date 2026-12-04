@@ -3405,25 +3405,31 @@ in ithildin-runtime.
 
 The trust names `ithildin-owner` because AWS refuses an assume from a root sign-in, and
 the owner's sign-in to this account under `marketlake-admin` is its root user.
-`ithildin-owner` signs in through the browser with MFA and keeps no key on disk. So no CI
-role, no session using `marketlake-command` and no role in this account can assume it.
-The role lives in the bootstrap, so no CI apply can write its policy.
+`ithildin-owner` signs in through the browser with MFA and keeps no key on disk. No CI
+role, no role in this account and no user in this account can assume it, and a plan that
+names a user here, such as `marketlake-command`, stops on a precondition. The trust does
+admit any process on the laptop that names the profile while the owner's `aws login`
+session lasts, as `ithildin-owner`'s other profiles do. It checks only the user's ARN,
+so it would also admit an access key made later for that user. The role lives in the
+bootstrap, so no CI apply can write its policy.
+
+The drill reads with `WithDecryption` false, so the Deny on `kms:` decides none of its
+answers. A read that asked for decryption would be refused here, and would prove
+nothing about the key's account.
 
 ### The owner's steps for the drill role, in order
 
-1. Sign in as `ithildin-owner` and add its ARN to `bootstrap.tfvars`. Expect the second
-   command to print an ARN that ends `:user/ithildin-owner` before the third appends it.
+1. Sign in as `ithildin-owner` and add its ARN to `bootstrap.tfvars`. The second command
+   writes the line only when the ARN ends `:user/ithildin-owner` and the file holds no
+   such line yet, and otherwise prints `not written` and changes nothing. Where an earlier
+   run left a wrong `key_read_drill_principal` line, delete it by hand first.
 
    ```bash
    aws login --profile ithildin-owner
    ```
 
    ```bash
-   aws sts get-caller-identity --profile ithildin-owner --query Arn --output text
-   ```
-
-   ```bash
-   printf 'key_read_drill_principal   = "%s"\n' "$(aws sts get-caller-identity --profile ithildin-owner --query Arn --output text)" >> ~/.config/marketlake/infra/bootstrap.tfvars
+   arn=$(aws sts get-caller-identity --profile ithildin-owner --query Arn --output text) && [[ "$arn" == *:user/ithildin-owner ]] && ! grep -q '^key_read_drill_principal' ~/.config/marketlake/infra/bootstrap.tfvars && printf 'key_read_drill_principal   = "%s"\n' "$arn" >> ~/.config/marketlake/infra/bootstrap.tfvars && echo written || echo "not written"
    ```
 
 2. Apply the bootstrap from the pull request's branch, as
@@ -3462,14 +3468,35 @@ The role lives in the bootstrap, so no CI apply can write its policy.
    aws sts get-caller-identity --profile marketlake-key-read-drill --query Arn --output text
    ```
 
+6. Check that this account lets the role's read through, by reading a broker key that
+   does not exist in this account. Expect `ParameterNotFound`, which only a read the role
+   may make can reach. `AccessDeniedException` means this account refuses the role's own
+   read, and the drill's `held` lines from it would prove nothing.
+
+   ```bash
+   aws ssm get-parameter --profile marketlake-key-read-drill --region us-east-1 --name "arn:aws:ssm:us-east-1:<this account id>:parameter/ithildin/none/broker/key" --no-with-decryption
+   ```
+
 The drill's `outside` step then runs with `--profile marketlake-key-read-drill`, once for
 each environment's key, and expects three lines that start `held` and `exit 0`.
 
 ### Remove the drill role
 
 Delete both resources from `infra/bootstrap/roles.tf` and the variable from
-`infra/bootstrap/variables.tf` in a pull request, and apply the bootstrap as in step 2.
-Then delete the `key_read_drill_principal` line, the profile, and the inline policy on
+`infra/bootstrap/variables.tf` in a pull request. The same pull request removes the tests
+that name them, or CI fails.
+
+1. In `infra/bootstrap/tests/bootstrap.tftest.hcl`, the run
+   `drill_role_is_exactly_the_reviewed_role`, the four runs after it that expect a
+   principal to fail, the `key_read_drill_principal` line in the top `variables` block,
+   and the drill policy in `no_allow_grants_a_forbidden_action`.
+2. In `tests/component/test_infra_config.py`, `key_read_drill` in
+   `test_bootstrap_roles_carry_exactly_their_policies`, and
+   `test_drill_principal_has_no_default`.
+
+Apply the bootstrap as in step 2, and expect `Plan: 0 to add, 0 to change, 2 to destroy`,
+the role and its policy, which is the one plan here that rightly destroys. Then delete
+the `key_read_drill_principal` line, the profile, and the inline policy on
 `ithildin-owner`. Deleting the policy on `ithildin-owner` alone stops every assume at
 once.
 
