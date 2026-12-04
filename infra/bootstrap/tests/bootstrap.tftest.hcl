@@ -710,6 +710,18 @@ run "a_user_in_this_account_is_not_a_drill_principal" {
   expect_failures = [aws_iam_role.key_read_drill]
 }
 
+# ArnEquals treats * and ? as wildcards, so a principal holding one would trust every
+# user whose ARN it matches.
+run "a_wildcard_user_is_not_a_drill_principal" {
+  command = plan
+
+  variables {
+    key_read_drill_principal = "arn:aws:iam::222222222222:user/ithildin-*"
+  }
+
+  expect_failures = [var.key_read_drill_principal]
+}
+
 run "an_account_id_is_not_a_drill_principal" {
   command = plan
 

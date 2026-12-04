@@ -3487,7 +3487,7 @@ Delete both resources from `infra/bootstrap/roles.tf` and the variable from
 that name them, or CI fails.
 
 1. In `infra/bootstrap/tests/bootstrap.tftest.hcl`, the run
-   `drill_role_is_exactly_the_reviewed_role`, the four runs after it that expect a
+   `drill_role_is_exactly_the_reviewed_role`, the five runs after it that expect a
    principal to fail, the `key_read_drill_principal` line in the top `variables` block,
    and the drill policy in `no_allow_grants_a_forbidden_action`.
 2. In `tests/component/test_infra_config.py`, `key_read_drill` in

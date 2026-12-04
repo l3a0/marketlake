@@ -660,6 +660,9 @@ def test_bootstrap_roles_carry_exactly_their_policies() -> None:
             }
         ]
     ]
+    # The drill role's sessions last the default hour. Its trust admits another account's
+    # sign-in, so a longer session would outlive the owner's login by up to eleven hours.
+    assert "max_session_duration" not in resources["aws_iam_role.key_read_drill"]
     # The drill role tries the three reads of a broker key and nothing else, and its Deny
     # leaves it no decryption and no other role (#1060). A widened read here would reach
     # the owner's sign-in in ithildin-runtime's management account.
