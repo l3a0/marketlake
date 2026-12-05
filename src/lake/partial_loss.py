@@ -44,13 +44,15 @@ chosen on those same sessions, so the record below is in-sample, and #553 holds 
 for the sessions no test fixture covers.
 
 1. Through 2026-11-13 no session but one held more than 4 partial minutes on one chain in
-   30. The exception is 2026-10-05, which held 66 and 70 from a slow vendor cut at the
-   request bound, ``request_abandoned``, and 6 of 30 pages it.
+   30. The exception is 2026-10-05, which held 66 and 70 in the session from a slow vendor
+   cut at the request bound, ``request_abandoned``, and 18 and 21 in its busiest 30
+   minutes, so 6 of 30 pages it.
 2. Refused windows rose from 2026-11-24. 6 of 30 pages 2026-11-24 and 2026-12-01 through
    2026-12-04, the last at 09:42 ET. It does not page 2026-11-25, 2026-11-27 or
-   2026-11-30.
-3. The price of 6 over 5 is 2026-11-30, which held 18 and 21 partial minutes and which 5 of
-   30 pages. 6 buys a second minute of margin over the busiest quiet session.
+   2026-11-30. The busiest 30 minutes of each session it pages held at least 10 on one
+   chain, so every threshold from 6 to 10 of 30 pages the same sessions.
+3. The price of 6 over 5 is 2026-11-30, whose busiest 30 minutes held 5 on one chain, so 5
+   of 30 pages it. 6 buys a second minute of margin over the busiest quiet session.
 4. Only SPY and QQQ were measured, so a larger roster needs the replay run again.
 
 The thresholds are read at each decision rather than at construction, the way the
@@ -158,7 +160,9 @@ def checked_thresholds(page_minutes: object, window_minutes: object) -> tuple[in
        and K partial ones, so a window of 30 lets even a threshold of 1 send at most 14
        pages in the session's 406 minutes. A window of 1 with a threshold of 1 would page
        every lossy minute and spend the publisher's daily cap of 40 that every other page
-       shares. The price is that a window shorter than the default cannot be set.
+       shares. The page rate depends on K and W together, so the floor is a simple
+       stand-in that also refuses some shorter pairs that would page no more often, such
+       as 5 of 25. The price is that a window shorter than the default cannot be set.
     2. The ceiling keeps the horizon a date can hold. A window of about a billion minutes
        raises ``OverflowError`` from the subtraction, on the loop thread, which ends the
        daemon. A day is the ceiling because the detector forgets everything at the
@@ -292,9 +296,9 @@ def page_body(page: PartialLossPage) -> str:
     only among the cell's reasons, so a page that only said to open it would send the
     reader to a green strip.
 
-    It carries no secret, URL or path, and no value from ``config.yaml``, so it counts the
-    minutes since the first loss still in the window rather than naming the window. The
-    zone is a literal ET, as on the watchdog's cause pages, since ``%Z`` prints EST half
+    It carries no secret, URL or path. It gives the first loss still in the window as a
+    clock time, which a reader can find on the Today strip, rather than the window's
+    length. The zone is a literal ET, as on the watchdog's cause pages, since ``%Z`` prints EST half
     the year.
     """
     failing = f", failing with {_named(page.classes)}" if page.classes else ""

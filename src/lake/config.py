@@ -503,9 +503,10 @@ class GuardConstants:
     # landing data, in this many of the last ``partial_loss_window_minutes`` minutes
     # (marketlake #553). The defaults come from replaying the timing files of 2026-09-28
     # through 2026-12-04, and ``lake.partial_loss``'s docstring gives that record. Neither
-    # is checked here, because a refusal at load stops capture: ``lake.partial_loss`` checks
-    # both where it reads them, says so once in the daemon's journal, and decides at the
-    # defaults it repeats.
+    # is checked here, because a refusal at load stops capture. The daemon's threshold read,
+    # ``daemon._partial_loss_thresholds``, checks both with
+    # ``lake.partial_loss.checked_thresholds``, says so once in the daemon's journal, and
+    # decides at the defaults ``lake.partial_loss`` repeats.
     partial_loss_page_minutes: int = 6
     partial_loss_window_minutes: int = 30
     # A chain snapshot is tagged *suspect* when its contract count falls below this

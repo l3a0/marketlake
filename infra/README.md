@@ -2654,56 +2654,63 @@ flight at once, 20 by default. The cycle reads it from `config.yaml` every minut
 lower value takes effect on the next cycle. [#533](https://github.com/l3a0/marketlake/issues/533)
 owns the measured choice of a value.
 
-A value the config check refuses stops capture. `load_config` runs every cycle, so the
-daemon exits on the next minute and restarts every 10 seconds into the same refusal, and
-each minute until the fix is lost. So keep a copy of the file before the edit, and read the
-journal on the next minute.
+A refused `config.yaml` stops capture. `load_config` runs every cycle and raises on a
+value it refuses, on a key it does not know and on a file that is not valid YAML, so the
+daemon exits on the next minute and restarts every 10 seconds into the same refusal. Each
+minute until the fix lands is lost. So make the change on a copy, check the copy loads the way the
+daemon will load it, and only then rename it into place.
 
-1. As `ubuntu` on the VM, keep a copy of the config.
+1. As `ubuntu` on the VM, make a copy.
 
    ```bash
-   cp -p ~/.config/marketlake/config.yaml ~/.config/marketlake/config.yaml.before-lever
+   cp -p ~/.config/marketlake/config.yaml ~/.config/marketlake/config.yaml.new
    ```
 
-2. Check whether the file already has a `guards:` section, where every guard constant sits.
+2. Check whether the copy already has a `guards:` section, where every guard constant sits.
 
    ```bash
-   grep -n '^guards:' ~/.config/marketlake/config.yaml
+   grep -n '^guards:' ~/.config/marketlake/config.yaml.new
    ```
 
-   When it prints nothing, add the section with the lower value, here 10.
+   When it prints nothing, add the section with the lower value, here 10. The leading
+   newline guards against a last line with none.
 
    ```bash
-   printf 'guards:\n  capture_max_concurrency: 10\n' >> ~/.config/marketlake/config.yaml
+   printf '\nguards:\n  capture_max_concurrency: 10\n' >> ~/.config/marketlake/config.yaml.new
    ```
 
    When it prints a line, add `  capture_max_concurrency: 10` under that line with an
-   editor instead, because a second `guards:` key would replace the first section.
+   editor instead, indented by two spaces and no tab, because a second `guards:` key would
+   replace the first section.
 
-3. A minute later, read the daemon's journal.
-
-   ```bash
-   TZ=America/New_York journalctl -u com.marketlake.daemon --since "-2 min" | grep -E 'ConfigError|capture_max_concurrency'
-   ```
-
-   No line means the value was accepted. A line naming `capture_max_concurrency` means
-   capture has stopped, so put the copy back at once, and the next restart runs on it.
+3. Load the copy as the daemon will.
 
    ```bash
-   mv ~/.config/marketlake/config.yaml.before-lever ~/.config/marketlake/config.yaml
+   ~/marketlake/.venv/bin/python -c 'import os; from lake.config import load_config; print(load_config(os.path.expanduser("~/.config/marketlake/config.yaml.new")).guards.capture_max_concurrency)'
    ```
 
-4. Every deploy renders `config.yaml` again from `config/vm.yaml`, so the edit lasts until
+   It must print `10`. A traceback means the copy would stop capture, and `20` means the
+   key is not under `guards:`, so the edit would do nothing. Either way fix the copy, or
+   delete it and start again. The live file has not changed.
+
+4. Rename the copy into place. The next cycle reads it.
+
+   ```bash
+   mv ~/.config/marketlake/config.yaml.new ~/.config/marketlake/config.yaml
+   ```
+
+5. Every deploy renders `config.yaml` again from `config/vm.yaml`, so the edit lasts until
    the next one. To keep the lower value, add the same `guards:` section to
-   `config/vm.yaml` in a pull request. To undo the edit sooner, move the copy back as in
-   step 3.
+   `config/vm.yaml` in a pull request. To undo it sooner, repeat these steps with the key
+   removed.
 
 The thresholds themselves are `partial_loss_page_minutes` and `partial_loss_window_minutes`
-under `guards:`. The detector checks them where it reads them rather than at load, so a
-mistyped value never stops capture. The page then decides at 6 of 30, and the daemon's
-journal holds one line starting `partial_loss:` that names the refused value. That line
-appears only once a chain loses a window, since the detector reads its thresholds only
-then.
+under `guards:`. Change them with the same steps, checking the new value in step 3. The
+detector checks their values where it reads them rather than at load, so a value it refuses
+never stops capture. The page then decides at 6 of 30, and the daemon's journal holds one
+line starting `partial_loss:` that names the refused value. That line appears only once a
+chain loses a window, since the detector reads its thresholds only then. A misspelled key or
+broken YAML still stops capture, which step 3 catches before the file goes live.
 
 ### Captured data not in the bucket
 

@@ -550,7 +550,9 @@ def count_gaps(lake_root: Path | str, day: date) -> int | None:
     minutes. A minute a surface missed whole writes one gap row. A chain that lost some of its
     date windows in a minute that still landed data writes one absence-marker gap row per
     expiration it lost, or one per lost window holding no known expiration, beside its data
-    rows. So one partial chain minute can add a dozen. On 2026-12-04 the count was 825, all
+    rows. So one partial chain minute can add a dozen. At the option close, the close guard
+    adds one ``option_close_series_absent`` gap row for each expiration the intraday chain
+    carried and the close+5 fill did not. On 2026-12-04 the count was 825, all
     ``http_429`` absence markers on SPY and QQQ chains, and no minute was missed whole
     (marketlake #553). The digest prints this number as ``gaps``, and relabelling it is
     marketlake #1062.

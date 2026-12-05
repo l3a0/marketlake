@@ -221,6 +221,37 @@ def test_a_quotes_write_failure_does_not_keep_a_departed_chain():
     assert detector.partial_minutes("SPY") == 0
 
 
+def test_a_lowered_threshold_reports_the_most_minutes_of_any_tripped_chain():
+    current = [(6, 30)]
+    detector = PartialLossDetector(thresholds=lambda: current[0])
+    _run(detector, {"SPY": set(range(5)), "QQQ": {2, 3, 4}}, range(5))
+    current[0] = (3, 30)
+    page = detector.observe(_cycle(_at(5), _chain("SPY", lost=1), _chain("QQQ", lost=1)))
+    assert page is not None
+    assert page.tickers == ("QQQ", "SPY")
+    # SPY has six, QQQ four. The page names the larger.
+    assert page.most_minutes == 6
+
+
+@pytest.mark.parametrize(
+    ("thresholds", "pages", "apart"),
+    [((6, 30), 12, 35), ((1, 30), 14, 30)],
+)
+def test_the_most_a_session_can_page(thresholds, pages, apart):
+    # The worst pattern: a loss every minute except the W - 1 after each page, so each
+    # episode ends as soon as it can and the next trips as soon as it can.
+    page_minutes, window_minutes = thresholds
+    detector = PartialLossDetector(thresholds=thresholds)
+    sent: list[int] = []
+    for minute in range(SESSION_MINUTES):
+        lost = 1 if not sent or minute >= sent[-1] + window_minutes else 0
+        if detector.observe(_cycle(_at(minute), _chain("SPY", lost=lost))) is not None:
+            sent.append(minute)
+    assert sent[0] == page_minutes - 1
+    assert len(sent) == pages
+    assert {b - a for a, b in zip(sent, sent[1:], strict=False)} == {apart}
+
+
 def test_a_changed_threshold_applies_at_the_next_decision():
     current = [(6, 30)]
     detector = PartialLossDetector(thresholds=lambda: current[0])
@@ -381,7 +412,7 @@ def test_a_bad_threshold_is_not_refused_at_load():
         (6, 0, "partial_loss_window_minutes"),
         (6, True, "partial_loss_window_minutes"),
         (6, "30", "partial_loss_window_minutes"),
-        # A window under 30 lets the page spend the shared daily cap.
+        # The floor is 30, so 29 is refused. ``checked_thresholds`` gives the reason.
         (1, 29, "partial_loss_window_minutes must be a whole number from 30 to 1440"),
         # Past a day decides nothing new, and a billion minutes overflows the horizon.
         (6, 1441, "from 30 to 1440, got 1441"),
