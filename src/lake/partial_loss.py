@@ -53,7 +53,8 @@ for the sessions no test fixture covers.
    chain, so every threshold from 6 to 10 of 30 pages the same sessions.
 3. The price of 6 over 5 is 2026-11-30, whose busiest 30 minutes held 5 on one chain, so 5
    of 30 pages it. 6 buys a second minute of margin over the busiest quiet session.
-4. Only SPY and QQQ were measured, so a larger roster needs the replay run again.
+4. Only SPY and QQQ were measured, so a larger roster needs the replay run again,
+   which ``python -m lake.partial_replay`` does.
 
 The thresholds are read at each decision rather than at construction, the way the
 watchdog reads ``watchdog_page_minutes``, so a recalibration takes effect on the next
