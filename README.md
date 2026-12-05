@@ -161,8 +161,9 @@ Production code lives under `src/lake`. Tests and their fakes live under `tests`
   to judge a paging rule or a capture concurrency value offline
   ([#1065](https://github.com/l3a0/marketlake/issues/1065)).
   `python -m lake.partial_replay <dir> --rule 6/30` prints each session's partial minutes
-  per chain, the busiest 30 of them, and which sessions the rule pages, by feeding the
-  partial-loss detector itself. It reads local copies of the files and writes nothing.
+  per chain, the most of them in any 30 consecutive minutes, and which sessions the rule
+  pages, by feeding the partial-loss detector itself. It reads local copies of the files and
+  writes nothing.
 - `tests/support` holds the fakes, the fixture-lake builder, the enforcement scanners,
   the proxy pool that measures a read's peak Arrow memory, and `status_dom.js`, the DOM
   stub the Cost panel's page test runs the dashboard's script against.
