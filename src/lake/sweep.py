@@ -544,7 +544,16 @@ def set_sunday_wake(sunday: date) -> None:
 
 
 def count_gaps(lake_root: Path | str, day: date) -> int | None:
-    """How many minutes the day's sealed capture surfaces record as missed, or ``None``.
+    """How many gap rows the day's sealed capture surfaces hold, or ``None``.
+
+    A gap row is any row whose ``row_kind`` is ``gap``, so this is not a count of missed
+    minutes. A minute a surface missed whole writes one gap row. A chain that lost some of its
+    date windows in a minute that still landed data writes one absence-marker gap row per
+    expiration it lost, or one per lost window holding no known expiration, beside its data
+    rows. So one partial chain minute can add a dozen. On 2026-12-04 the count was 825, all
+    ``http_429`` absence markers on SPY and QQQ chains, and no minute was missed whole
+    (marketlake #553). The digest prints this number as ``gaps``, and relabelling it is
+    marketlake #1062.
 
     ``None`` means no partition for that day exists, which is a different answer from zero and
     has to stay one. Compaction seals at close+15, an hour and a half before this job runs, so
@@ -559,9 +568,10 @@ def count_gaps(lake_root: Path | str, day: date) -> int | None:
     chain partitions for 2026-09-16, 9,915,616 rows, took 0.09 seconds.
 
     A quarantined partition is counted like any other. Quarantine is a verdict about whether
-    data can be trusted, and this is a count of minutes capture missed, which a later verdict
-    does not change. ``lake.battery`` runs earlier in this same invocation, so the condition can
-    now arise on a night the battery quarantines something, and the answer is unchanged by it.
+    data can be trusted, and this is a count of what capture failed to collect, which a later
+    verdict does not change. ``lake.battery`` runs earlier in this same invocation, so the
+    condition can now arise on a night the battery quarantines something, and the answer is
+    unchanged by it.
     """
     import pyarrow.compute as pc
     import pyarrow.parquet as pq

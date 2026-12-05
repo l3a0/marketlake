@@ -3782,9 +3782,7 @@ def test_a_chain_that_keeps_losing_windows_reaches_a_phone(tmp_path):
     The threshold comes from the config, recalibrated down to three of thirty, so the run
     stays short and also shows the live read reaching the decision.
     """
-    rig = _rig(
-        tmp_path, guards={"partial_loss_page_minutes": 3, "partial_loss_window_minutes": 30}
-    )
+    rig = _rig(tmp_path, guards={"partial_loss_page_minutes": 3, "partial_loss_window_minutes": 30})
     clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
 
     _run(rig, clock, ticks=5, cycle_runner=_LosingWindows(rig, partial_on=[1, 2, 3, 4, 5]))
@@ -3804,9 +3802,7 @@ def test_a_chain_that_keeps_losing_windows_reaches_a_phone(tmp_path):
 
 def test_a_whole_chain_every_minute_sends_no_partial_loss_page(tmp_path):
     """The steady state. A healthy session must never page."""
-    rig = _rig(
-        tmp_path, guards={"partial_loss_page_minutes": 1, "partial_loss_window_minutes": 30}
-    )
+    rig = _rig(tmp_path, guards={"partial_loss_page_minutes": 1, "partial_loss_window_minutes": 30})
     clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
 
     _run(rig, clock, ticks=4, cycle_runner=_LosingWindows(rig, partial_on=[]))

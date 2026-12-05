@@ -414,9 +414,7 @@ def test_the_fixtures_hold_what_the_measurement_counted():
 
 
 def test_2026_12_04_pages_at_0942_naming_spy():
-    pages = _replay(
-        PartialLossDetector(), OPEN, {"SPY": SPY_2026_12_04, "QQQ": QQQ_2026_12_04}
-    )
+    pages = _replay(PartialLossDetector(), OPEN, {"SPY": SPY_2026_12_04, "QQQ": QQQ_2026_12_04})
     first_at, first = pages[0]
     assert first_at == datetime(2026, 12, 4, 9, 42, tzinfo=ET)
     # SPY's sixth loss is at 09:42 and QQQ has five by then.

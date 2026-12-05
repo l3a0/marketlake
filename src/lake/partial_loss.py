@@ -6,7 +6,7 @@ data, so the watchdog resets on it and the dead-man stays fed. One lost window i
 one-off the marker rows record. A loss that repeats minute after minute is a rate limit or
 a slow vendor eating part of every chain, and before this detector no alarm heard it. On
 2026-12-04 SPY and QQQ each lost expirations in about 100 minutes of the session, and the
-first anyone saw of it was the nightly digest's gap count (marketlake #553).
+first anyone saw of it was the nightly digest's gap-row count of 825 (marketlake #553).
 
 **What counts.** A minute is partial for a chain when its chains segment landed data and
 recorded more rows than data rows. The difference is the minute's gap rows, one per
@@ -135,8 +135,7 @@ def checked_thresholds(page_minutes: object, window_minutes: object) -> tuple[in
     """
     if not _whole(page_minutes):
         return (
-            "partial_loss_page_minutes must be a whole number of at least 1, "
-            f"got {page_minutes!r}"
+            f"partial_loss_page_minutes must be a whole number of at least 1, got {page_minutes!r}"
         )
     if not _whole(window_minutes):
         return (
