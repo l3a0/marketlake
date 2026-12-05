@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from lake.capture import CycleResult, SegmentOutcome
+from lake.capture import CycleResult, SegmentError, SegmentOutcome
 from lake.config import GuardConstants
 from lake.partial_loss import (
     DEFAULT_PAGE_MINUTES,
@@ -176,14 +176,18 @@ def test_a_partial_minute_before_the_window_passes_clean_keeps_the_episode():
 
 
 def test_the_session_date_change_rearms_and_forgets():
-    detector = PartialLossDetector(thresholds=(6, 30))
-    assert [m for m, _ in _run(detector, {"SPY": set(range(6))}, range(6))] == [5]
+    # A window of a day outlasts the 17 hours between Thursday's close and Friday's open,
+    # so only the session-date roll can clear Thursday's minutes and end its episode.
+    detector = PartialLossDetector(thresholds=(6, 1440))
+    thursday = datetime(2026, 12, 3, 15, 50, tzinfo=ET)
+    pages = _run(detector, {"SPY": set(range(6))}, range(6), tickers=("SPY",), start=thursday)
+    assert [minute for minute, _ in pages] == [5]
     assert detector.partial_minutes("SPY") == 6
     # The next session's first loss starts from nothing.
-    monday = datetime(2026, 12, 7, 9, 30, tzinfo=ET)
-    assert detector.observe(_cycle(monday, _chain("SPY", lost=1))) is None
+    friday = datetime(2026, 12, 4, 9, 30, tzinfo=ET)
+    assert detector.observe(_cycle(friday, _chain("SPY", lost=1))) is None
     assert detector.partial_minutes("SPY") == 1
-    pages = _run(detector, {"SPY": set(range(1, 6))}, range(1, 6), tickers=("SPY",), start=monday)
+    pages = _run(detector, {"SPY": set(range(1, 6))}, range(1, 6), tickers=("SPY",), start=friday)
     assert [minute for minute, _ in pages] == [5]
 
 
@@ -196,6 +200,25 @@ def test_a_chain_that_leaves_the_cycle_takes_its_history_with_it():
     assert detector.partial_minutes("SPY") == 0
     assert detector.observe(_cycle(_at(6), _chain("SPY", lost=1))) is None
     assert detector.partial_minutes("SPY") == 1
+
+
+def test_a_chain_whose_segment_failed_to_write_keeps_its_history():
+    detector = PartialLossDetector(thresholds=(6, 30))
+    _run(detector, {"SPY": {0, 1, 2}}, range(3), tickers=("SPY",))
+    # Minute 3's segment failed to write. SPY is still in the cycle, named by its error.
+    failed = CycleResult(_at(3), (), errors=(SegmentError("chains", "SPY", "OSError"),))
+    assert detector.observe(failed) is None
+    assert detector.partial_minutes("SPY") == 3
+    pages = _run(detector, {"SPY": {4, 5, 6}}, range(4, 7), tickers=("SPY",))
+    assert [minute for minute, _ in pages] == [6]
+
+
+def test_a_quotes_write_failure_does_not_keep_a_departed_chain():
+    detector = PartialLossDetector(thresholds=(6, 30))
+    _run(detector, {"SPY": {0, 1, 2}}, range(3), tickers=("SPY",))
+    failed = CycleResult(_at(3), (), errors=(SegmentError("quotes", "SPY", "OSError"),))
+    detector.observe(failed)
+    assert detector.partial_minutes("SPY") == 0
 
 
 def test_a_changed_threshold_applies_at_the_next_decision():
@@ -234,17 +257,26 @@ def test_a_threshold_read_that_raises_propagates():
 
 def test_the_page_names_every_tripped_chain_and_counts_every_chains_loss():
     detector = PartialLossDetector(thresholds=(2, 30))
+    # IWM loses first, with a class no tripped chain records, and never trips.
     detector.observe(
         _cycle(
             _at(0),
+            _chain("SPY"),
+            _chain("QQQ"),
+            _chain("IWM", lost=4, error_class="server_error"),
+        )
+    )
+    detector.observe(
+        _cycle(
+            _at(1),
             _chain("SPY", lost=3, error_class="http_429"),
             _chain("QQQ", lost=1, error_class="read_timeout"),
-            _chain("IWM", lost=4, error_class="http_429"),
+            _chain("IWM"),
         )
     )
     page = detector.observe(
         _cycle(
-            _at(1),
+            _at(2),
             _chain("SPY", lost=2, error_class="request_abandoned"),
             _chain("QQQ", lost=5, error_class=None),
             _chain("IWM"),
@@ -253,10 +285,11 @@ def test_the_page_names_every_tripped_chain_and_counts_every_chains_loss():
     assert page == PartialLossPage(
         tickers=("QQQ", "SPY"),
         most_minutes=2,
+        # Since IWM's loss, which the count below includes, not the tripped chains' first.
         since=_at(0),
-        # IWM did not trip, and its four rows still count.
-        gap_rows=3 + 1 + 4 + 2 + 5,
-        classes=("http_429", "read_timeout", "request_abandoned"),
+        # IWM did not trip, and its four rows and its class still count.
+        gap_rows=4 + 3 + 1 + 2 + 5,
+        classes=("http_429", "read_timeout", "request_abandoned", "server_error"),
     )
 
 
@@ -265,8 +298,9 @@ def test_the_body_names_the_lever_and_what_the_today_strip_shows():
     assert page_body(page) == (
         "QQQ, SPY lost expirations in 6 minutes since 09:30 ET. 27 expirations or windows "
         "lost across all chains since then, failing with http_429. Capture continues. "
-        "Lowering capture_max_concurrency in config.yaml takes effect next cycle. In the "
-        "Today strip these minutes read captured and list the class among their reasons."
+        "Lowering capture_max_concurrency in config.yaml takes effect next cycle, as the "
+        "runbook's When chains keep losing expirations says. In the Today strip these "
+        "minutes read captured and list the class among their reasons."
     )
 
 
@@ -286,6 +320,18 @@ def test_the_body_names_four_and_counts_the_rest():
     assert "failing with class_0, class_1, class_2, class_3 and 2 more." in body
     # ntfy's message limit, which the design pins every body under.
     assert len(body.encode()) < 1000
+
+
+@pytest.mark.parametrize(
+    ("count", "names"),
+    [
+        (4, "T0, T1, T2, T3 lost"),
+        (5, "T0, T1, T2, T3 and 1 more lost"),
+    ],
+)
+def test_the_body_counts_the_rest_from_the_fifth_name(count, names):
+    tickers = tuple(f"T{n}" for n in range(count))
+    assert page_body(PartialLossPage(tickers, 6, _at(0), 6, ())).startswith(names)
 
 
 def test_a_body_with_no_recorded_class_says_none():
@@ -335,6 +381,11 @@ def test_a_bad_threshold_is_not_refused_at_load():
         (6, 0, "partial_loss_window_minutes"),
         (6, True, "partial_loss_window_minutes"),
         (6, "30", "partial_loss_window_minutes"),
+        # A window under 30 lets the page spend the shared daily cap.
+        (1, 29, "partial_loss_window_minutes must be a whole number from 30 to 1440"),
+        # Past a day decides nothing new, and a billion minutes overflows the horizon.
+        (6, 1441, "from 30 to 1440, got 1441"),
+        (6, 3_000_000_000, "from 30 to 1440, got 3000000000"),
         (31, 30, "exceeds"),
     ],
 )
@@ -344,18 +395,20 @@ def test_a_threshold_that_cannot_page_is_refused_by_name(page_minutes, window_mi
     assert named in refusal
 
 
-@pytest.mark.parametrize("pair", [(6, 30), (1, 1), (30, 30), (10, 60)])
+@pytest.mark.parametrize("pair", [(6, 30), (1, 30), (30, 30), (10, 60), (6, 1440)])
 def test_a_usable_threshold_is_returned_as_given(pair):
     assert checked_thresholds(*pair) == pair
 
 
 # -- the measured sessions -------------------------------------------------------------
 
-# The partial minutes the timing files recorded, as (minutes after 09:30 ET, gap rows).
-# Read from ``lake/journal/timing/`` in the bucket on 2026-12-04: a minute is partial
-# when at least one of a chain's windows failed and at least one landed, deciding each
-# window by its last attempt. 2026-12-04 held 101 for SPY and 99 for QQQ, which the
-# sealed partitions agree with.
+# The partial minutes the timing files recorded, as (minutes after 09:30 ET, failed
+# windows). Read from ``lake/journal/timing/`` in the bucket on 2026-12-04: a minute is
+# partial when at least one of a chain's windows failed and at least one landed, deciding
+# each window by its last attempt. The timing files count windows, while a segment holds
+# one gap row per refused expiration, so a replay that hands each failed window in as one
+# gap row undercounts the rows the real page would have named. 2026-12-04 held 101
+# partial minutes for SPY and 99 for QQQ, which the sealed partitions agree with.
 SPY_2026_12_04 = (
     (0, 2), (2, 1), (5, 1), (6, 1), (10, 1), (12, 1), (16, 3), (17, 2), (20, 1), (21, 1),
     (23, 1), (24, 1), (25, 3), (32, 3), (33, 2), (34, 1), (35, 2), (39, 1), (40, 2), (41, 1),
@@ -423,6 +476,8 @@ def test_2026_12_04_pages_at_0942_naming_spy():
         most_minutes=6,
         # QQQ's first loss is at 09:31, after SPY's at 09:30.
         since=OPEN,
+        # Failed windows, not gap rows. The real page counted one row per refused
+        # expiration, so it said at least this many.
         gap_rows=(2 + 1 + 1 + 1 + 1 + 1) + (1 + 1 + 1 + 1 + 2),
         classes=("http_429",),
     )

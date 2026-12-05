@@ -29,17 +29,29 @@ never count.
    account-wide, and at about 115 tickers a page per chain would spend the publisher's
    daily cap of 40 in one episode. The price is that a second chain starting to lose
    windows for an unrelated reason inside an episode sends nothing until the episode ends.
-3. It re-arms when no chain has a partial minute left inside the window, which takes W
-   minutes without one, and at the session-date change in ET, when the watchdog rolls too.
-   A chain that leaves the cycle takes its history with it. A new episode needs W clean
-   minutes and then K partial ones, so under the defaults it pages at most once per 36
-   minutes, 11 times in a 390-minute session.
+3. It re-arms when no chain has a partial minute left inside the window, and at the
+   session-date change in ET, when the watchdog rolls too. After the episode's last loss
+   the window empties once W minutes have passed, so the next page needs W - 1 clean
+   minutes and then K partial ones. Under the defaults that is at most one page every 35
+   minutes, 12 in the session's 406 capture minutes from 09:30 to 16:15 ET.
+4. A chain that leaves the cycle takes its history with it. A chain whose segment failed to
+   write has not left, because its ``SegmentError`` names it, so its history stays.
 
 K and W are ``GuardConstants.partial_loss_page_minutes`` and
 ``partial_loss_window_minutes``. The defaults, 6 and 30, come from replaying the timing
-files of 2026-09-28 through 2026-12-04. No session before the growth that began on
-2026-11-24 held more than 4 partial minutes on one chain in 30, and 6 of 30 pages every
-session of the growth but 2026-11-30, and 2026-12-04 at 09:42 ET.
+files of the 49 sessions from 2026-09-28 through 2026-12-04 (marketlake #553). They were
+chosen on those same sessions, so the record below is in-sample, and #553 holds the table
+for the sessions no test fixture covers.
+
+1. Through 2026-11-13 no session but one held more than 4 partial minutes on one chain in
+   30. The exception is 2026-10-05, which held 66 and 70 from a slow vendor cut at the
+   request bound, ``request_abandoned``, and 6 of 30 pages it.
+2. Refused windows rose from 2026-11-24. 6 of 30 pages 2026-11-24 and 2026-12-01 through
+   2026-12-04, the last at 09:42 ET. It does not page 2026-11-25, 2026-11-27 or
+   2026-11-30.
+3. The price of 6 over 5 is 2026-11-30, which held 18 and 21 partial minutes and which 5 of
+   30 pages. 6 buys a second minute of margin over the busiest quiet session.
+4. Only SPY and QQQ were measured, so a larger roster needs the replay run again.
 
 The thresholds are read at each decision rather than at construction, the way the
 watchdog reads ``watchdog_page_minutes``, so a recalibration takes effect on the next
@@ -74,6 +86,10 @@ PARTIAL_LOSS_EVENT = "capture_partial"
 DEFAULT_PAGE_MINUTES = 6
 DEFAULT_WINDOW_MINUTES = 30
 
+# The window's bounds, which ``checked_thresholds`` explains.
+MIN_WINDOW_MINUTES = 30
+MAX_WINDOW_MINUTES = 24 * 60
+
 
 @dataclass(frozen=True)
 class PartialLossPage:
@@ -87,8 +103,10 @@ class PartialLossPage:
     distinct error classes those minutes recorded, sorted. A segment's class is its first
     failed window's, so a minute that lost two windows two ways names one of them.
 
-    The page carries ``since`` rather than the window's length, because the length can be
-    set in ``config.yaml`` and the design keeps every value from there off the phone.
+    The page carries ``since``, a clock time a reader can find on the Today strip, rather
+    than the window's length. ``most_minutes`` usually equals the threshold, since an
+    episode starts from an empty window and a chain gains at most one minute per cycle.
+    Neither threshold is a secret.
     """
 
     tickers: tuple[str, ...]
@@ -129,18 +147,31 @@ def _whole(value: object) -> TypeGuard[int]:
 def checked_thresholds(page_minutes: object, window_minutes: object) -> tuple[int, int] | str:
     """The thresholds as given, or a line naming why they cannot be used.
 
-    Both must be whole numbers of at least 1, and the threshold cannot exceed the window,
-    since a chain has at most one partial minute per minute and would never trip. ``bool``
-    is refused by hand because YAML's ``yes`` parses to ``True``, an ``int``.
+    The threshold must be a whole number of at least 1 and cannot exceed the window, since
+    a chain has at most one partial minute per minute and would never trip. ``bool`` is
+    refused by hand because YAML's ``yes`` parses to ``True``, an ``int``.
+
+    The window is a whole number of minutes from ``MIN_WINDOW_MINUTES`` to
+    ``MAX_WINDOW_MINUTES``.
+
+    1. The floor bounds the pages. After an episode the next page needs W - 1 clean minutes
+       and K partial ones, so a window of 30 lets even a threshold of 1 send at most 14
+       pages in the session's 406 minutes. A window of 1 with a threshold of 1 would page
+       every lossy minute and spend the publisher's daily cap of 40 that every other page
+       shares. The price is that a window shorter than the default cannot be set.
+    2. The ceiling keeps the horizon a date can hold. A window of about a billion minutes
+       raises ``OverflowError`` from the subtraction, on the loop thread, which ends the
+       daemon. A day is the ceiling because the detector forgets everything at the
+       session-date change anyway, so a longer window decides nothing differently.
     """
     if not _whole(page_minutes):
         return (
             f"partial_loss_page_minutes must be a whole number of at least 1, got {page_minutes!r}"
         )
-    if not _whole(window_minutes):
+    if not (_whole(window_minutes) and MIN_WINDOW_MINUTES <= window_minutes <= MAX_WINDOW_MINUTES):
         return (
-            "partial_loss_window_minutes must be a whole number of at least 1, "
-            f"got {window_minutes!r}"
+            "partial_loss_window_minutes must be a whole number from "
+            f"{MIN_WINDOW_MINUTES} to {MAX_WINDOW_MINUTES}, got {window_minutes!r}"
         )
     if page_minutes > window_minutes:
         return (
@@ -186,6 +217,9 @@ class PartialLossDetector:
             lost = gap_rows(segment)
             if lost is not None:
                 fresh[segment.ticker] = _Minute(result.snap_ts, lost, segment.error_class)
+        # A chain whose segment failed to write is still in the cycle. The watchdog charges
+        # the write failure, and this chain's earlier losses stay counted.
+        present.update(e.ticker for e in result.errors if e.surface == CHAINS_SURFACE)
         # A chain that left the cycle takes its history with it, so a ticker retired and
         # later rejoined starts clean.
         for ticker in [t for t in self._history if t not in present]:
@@ -251,7 +285,9 @@ def page_body(page: PartialLossPage) -> str:
     """What the page says: which chains, how much, why, the lever, and where to look.
 
     It names the lever an operator can pull mid-session, ``capture_max_concurrency``, which
-    the cycle reads from ``config.yaml`` every minute. It says what the Today strip shows,
+    the cycle reads from ``config.yaml`` every minute, and the runbook section that says how
+    to pull it safely, since a refused value stops capture. The body cannot carry the
+    runbook's path, so it names the section's heading. It says what the Today strip shows,
     because the strip reads a partial minute as captured and lists the lost window's class
     only among the cell's reasons, so a page that only said to open it would send the
     reader to a green strip.
@@ -267,6 +303,7 @@ def page_body(page: PartialLossPage) -> str:
         f"{_named(page.tickers)} lost expirations in {page.most_minutes} minutes since "
         f"{since} ET. {page.gap_rows} expirations or windows lost across all chains since "
         f"then{failing}. Capture continues. Lowering "
-        "capture_max_concurrency in config.yaml takes effect next cycle. In the Today "
-        "strip these minutes read captured and list the class among their reasons."
+        "capture_max_concurrency in config.yaml takes effect next cycle, as the runbook's "
+        "When chains keep losing expirations says. In the Today strip these minutes read "
+        "captured and list the class among their reasons."
     )

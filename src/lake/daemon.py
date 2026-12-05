@@ -45,7 +45,8 @@ has a no-op default, so the loop ships standalone.
   finishes, on the loop thread and in slot order. The watchdog (D13), which counts
   consecutive session minutes without a durable data cycle, plugs in here. So does the
   schema-drift observer, which reads the columns the parser refused off the same result
-  and pages when a vendor retype starts.
+  and pages when a vendor retype starts, and the partial-loss detector, which pages when
+  chains keep losing some of their windows while still landing data (marketlake #553).
 - ``on_skipped(slots)`` is handed the capture slots the loop missed, in order, when the
   loop thread itself woke late, inside the tick that found them. The same gap-marking
   writer plugs in here, so a slot the loop slept through is recorded rather than left a
@@ -104,7 +105,7 @@ successor's startup marking records like any other minute a dead daemon missed. 
 keeps neither the expiration set nor the chain plan, because the cycle reads the plan
 fresh from its file and the expiration set off the journal on its failure path.
 
-Results reach ``on_cycle``, and stalls reach ``on_missed``, in slot order, because three
+Results reach ``on_cycle``, and stalls reach ``on_missed``, in slot order, because four
 readers on the loop thread count minutes in order.
 
 1. The watchdog counts consecutive session minutes and rolls its counters on the session
@@ -113,6 +114,9 @@ readers on the loop thread count minutes in order.
    cycle seen first would print one change twice (marketlake #554).
 3. The watchdog charges a stall against the out-of-span set the last cycle named
    (marketlake #570).
+4. The partial-loss detector keeps each chain's partial minutes in arrival order and drops
+   them from the front as they age out of its window, so a later minute seen first would
+   hold an older one past its window (marketlake #553).
 
 So the loop hands on only from the front of the queue, and a later cycle that finished
 first waits for the earlier one. A stall joins the same queue. A tick with skipped slots
@@ -941,9 +945,10 @@ def _close_fill(
     nobody until the next session's first cycle. That is about seventeen hours midweek and
     the whole weekend across a Friday close.
 
-    It pages for itself rather than through ``on_cycle``. That hook feeds three alarms off
+    It pages for itself rather than through ``on_cycle``. That hook feeds four alarms off
     one ``CycleResult``. The watchdog's per-ticker counters take one, the dead-man takes
-    another through ``landed_data``, and this page is the third. A one-ticker fill result
+    another through ``landed_data``, this page is the third, and the partial-loss detector
+    is the fourth. A one-ticker fill result
     handed to it would charge the watchdog against a roster of one and feed the dead-man a
     capture at a slot no cycle ran. The drift observer is not that hook's only consumer,
     so the fill takes the observer alone and calls the pager itself.

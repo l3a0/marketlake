@@ -3746,15 +3746,27 @@ class _LosingWindows:
     resets on it and the dead-man stays fed, which is the blind spot this page closes.
     """
 
-    def __init__(self, rig: _Rig, *, partial_on: Sequence[int]) -> None:
+    def __init__(
+        self,
+        rig: _Rig,
+        *,
+        partial_on: Sequence[int],
+        recalibrate_at: int | None = None,
+        new_guards: Mapping[str, object] | None = None,
+    ) -> None:
         self._rig = rig
         self._partial = set(partial_on)
+        self._recalibrate_at = recalibrate_at
+        self._new_guards = new_guards
         self.cycles = 0
 
     def __call__(
         self, *, slot: datetime, close_tag: str | None, session_phase: str | None
     ) -> CycleResult:
         self.cycles += 1
+        if self.cycles == self._recalibrate_at:
+            # On disk before the hook reads the thresholds for this minute.
+            write_config(self._rig.config.parent, self._rig.lake_root, guards=self._new_guards)
         lost = 2 if self.cycles in self._partial else 0
         segment = replace(
             _segment(
@@ -3780,7 +3792,7 @@ def test_a_chain_that_keeps_losing_windows_reaches_a_phone(tmp_path):
 
     The detector is only real if the daemon feeds it each cycle and sends what it returns.
     The threshold comes from the config, recalibrated down to three of thirty, so the run
-    stays short and also shows the live read reaching the decision.
+    stays short.
     """
     rig = _rig(tmp_path, guards={"partial_loss_page_minutes": 3, "partial_loss_window_minutes": 30})
     clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
@@ -3795,9 +3807,34 @@ def test_a_chain_that_keeps_losing_windows_reaches_a_phone(tmp_path):
     assert page.body == (
         "XYZ lost expirations in 3 minutes since 10:00 ET. 6 expirations or windows lost "
         "across all chains since then, failing with http_429. Capture continues. Lowering "
-        "capture_max_concurrency in config.yaml takes effect next cycle. In the Today strip "
-        "these minutes read captured and list the class among their reasons."
+        "capture_max_concurrency in config.yaml takes effect next cycle, as the runbook's "
+        "When chains keep losing expirations says. In the Today strip these minutes read "
+        "captured and list the class among their reasons."
     )
+
+
+def test_a_mid_session_recalibration_reaches_the_partial_loss_page(tmp_path):
+    """A recalibrated threshold has to take effect without a restart.
+
+    The daemon reads both thresholds off the config each time the detector decides, as it
+    does the watchdog's. The run starts at the default six of thirty, and the chain loses
+    windows every minute. After two partial minutes the config is rewritten to three, so
+    the third partial minute pages. Reading the config once at loop start would hold six
+    and page nothing in these five minutes.
+    """
+    rig = _rig(tmp_path)
+    clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
+    runner = _LosingWindows(
+        rig,
+        partial_on=[1, 2, 3, 4, 5],
+        recalibrate_at=3,
+        new_guards={"partial_loss_page_minutes": 3},
+    )
+
+    _run(rig, clock, ticks=5, cycle_runner=runner)
+
+    (page,) = _partial_pages(rig)
+    assert page.body.startswith("XYZ lost expirations in 3 minutes since 10:00 ET.")
 
 
 def test_a_whole_chain_every_minute_sends_no_partial_loss_page(tmp_path):
