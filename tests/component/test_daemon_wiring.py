@@ -3820,8 +3820,8 @@ def test_a_mid_session_recalibration_reaches_the_partial_loss_page(tmp_path):
     does the watchdog's. This drives the page threshold through the loop, and the next test
     drives the window through the same read. The run starts at the default six of thirty,
     and the chain loses windows every minute. After two partial minutes the config is
-    rewritten to three, so the third partial minute pages. Reading the config once at loop start would hold six
-    and page nothing in these five minutes.
+    rewritten to three, so the third partial minute pages. Reading the config once at loop
+    start would hold six and page nothing in these five minutes.
     """
     rig = _rig(tmp_path)
     clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
