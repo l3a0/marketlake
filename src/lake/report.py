@@ -850,6 +850,11 @@ class Nightly:
     empty journal, and the one-line digest is what settles it, since a run whose walks found
     something would have nowhere to say so.
 
+    ``gaps`` counts the gap rows in the day's sealed partitions, as ``sweep.count_gaps`` says,
+    rather than missed minutes. A chain that lost some expirations in a minute that still
+    landed data adds one row per expiration lost, or one per lost window holding no known
+    expiration. The close guard adds one more for each expiration the close+5 fill lacked.
+
     All three counts are ``int | None``, and ``None`` means no number rather than zero. For
     ``gaps`` it also means the day has no sealed partition, which is a different answer from
     zero and has to stay one: compaction seals at close+15, so an absent partition at 18:30

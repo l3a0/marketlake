@@ -499,6 +499,16 @@ class GuardConstants:
     # consecutive session minutes with no durable data cycle, and when an enabled ticker
     # has spent this many consecutive session minutes outside every capture span.
     watchdog_page_minutes: int = 3
+    # The partial-loss page fires when one chain lost some of its windows, while still
+    # landing data, in this many of the last ``partial_loss_window_minutes`` minutes
+    # (marketlake #553). The defaults come from replaying the timing files of 2026-09-28
+    # through 2026-12-04, and ``lake.partial_loss``'s docstring gives that record. Neither
+    # is checked here, because a refusal at load stops capture. The daemon's threshold read,
+    # ``daemon._partial_loss_thresholds``, checks both with
+    # ``lake.partial_loss.checked_thresholds``, says so once in the daemon's journal, and
+    # decides at the defaults ``lake.partial_loss`` repeats.
+    partial_loss_page_minutes: int = 6
+    partial_loss_window_minutes: int = 30
     # A chain snapshot is tagged *suspect* when its contract count falls below this
     # fraction of the trailing-median count.
     suspect_contract_ratio: float = 0.70
@@ -671,10 +681,12 @@ class GuardConstants:
         # through a walk.
         #
         # This is the instance and not the class. ``from_mapping`` type-checks no value but these
-        # four, because ``replace`` does not, and the other fourteen constants carry that gap.
+        # four, because ``replace`` does not, and the other sixteen constants carry that gap.
         # Marketlake #487 is the per-field range mechanism for all of them. Reaching for it here
         # would be fixing past the class, so each field a change added is checked at its own
-        # site instead.
+        # site instead. The two partial-loss thresholds are checked by the daemon's
+        # ``_partial_loss_thresholds``, because only that page reads them and a refusal here
+        # stops capture.
         #
         # **The type is checked before the range, and that order is the whole point.** A bare
         # ``< 1`` dereferences whatever YAML produced, and ``<`` against an ``int`` raises
