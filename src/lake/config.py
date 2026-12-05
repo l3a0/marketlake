@@ -684,8 +684,9 @@ class GuardConstants:
         # four, because ``replace`` does not, and the other sixteen constants carry that gap.
         # Marketlake #487 is the per-field range mechanism for all of them. Reaching for it here
         # would be fixing past the class, so each field a change added is checked at its own
-        # site instead. The two partial-loss thresholds are checked where ``lake.partial_loss``
-        # reads them, because only that page reads them and a refusal here stops capture.
+        # site instead. The two partial-loss thresholds are checked by the daemon's
+        # ``_partial_loss_thresholds``, because only that page reads them and a refusal here
+        # stops capture.
         #
         # **The type is checked before the range, and that order is the whole point.** A bare
         # ``< 1`` dereferences whatever YAML produced, and ``<`` against an ``int`` raises

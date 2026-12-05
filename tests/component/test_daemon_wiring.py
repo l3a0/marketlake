@@ -3817,8 +3817,8 @@ def test_a_mid_session_recalibration_reaches_the_partial_loss_page(tmp_path):
     """A recalibrated page threshold has to take effect without a restart.
 
     The daemon reads the thresholds off the config each time the detector decides, as it
-    does the watchdog's. This drives the page threshold through the loop, and the next test
-    drives the window through the same read. The run starts at the default six of thirty,
+    does the watchdog's. This drives the page threshold through the loop, and the two tests
+    after it drive the window. The run starts at the default six of thirty,
     and the chain loses windows every minute. After two partial minutes the config is
     rewritten to three, so the third partial minute pages. Reading the config once at loop
     start would hold six and page nothing in these five minutes.
@@ -3854,6 +3854,23 @@ def test_the_daemon_reads_the_window_from_the_config_at_each_decision(tmp_path):
         guards={"partial_loss_page_minutes": 4, "partial_loss_window_minutes": 90},
     )
     assert read() == (4, 90)
+
+
+def test_a_configured_window_reaches_the_detector_through_the_loop(tmp_path):
+    """The configured window has to reach the decision, not only the daemon's read.
+
+    The chain loses windows 20 minutes apart, three times. Only a window wider than 40
+    minutes holds all three, so the page fires at the third loss under a window of 60 and
+    never under the default of 30. A wiring that passed the default window to the detector
+    would page nothing here.
+    """
+    rig = _rig(tmp_path, guards={"partial_loss_page_minutes": 3, "partial_loss_window_minutes": 60})
+    clock = ManualClock(start=et(2026, 9, 2, 9, 59, 30))
+
+    _run(rig, clock, ticks=41, cycle_runner=_LosingWindows(rig, partial_on=[1, 21, 41]))
+
+    (page,) = _partial_pages(rig)
+    assert page.body.startswith("XYZ lost expirations in 3 minutes since 10:00 ET.")
 
 
 def test_a_whole_chain_every_minute_sends_no_partial_loss_page(tmp_path):

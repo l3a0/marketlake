@@ -224,7 +224,9 @@ def test_a_quotes_write_failure_does_not_keep_a_departed_chain():
 def test_a_lowered_threshold_reports_the_most_minutes_of_any_tripped_chain():
     current = [(6, 30)]
     detector = PartialLossDetector(thresholds=lambda: current[0])
-    _run(detector, {"SPY": set(range(5)), "QQQ": {2, 3, 4}}, range(5))
+    # The larger count sits on the chain that sorts first, so taking the last tripped
+    # chain's count would report 4.
+    _run(detector, {"QQQ": set(range(5)), "SPY": {2, 3, 4}}, range(5))
     current[0] = (3, 30)
     page = detector.observe(_cycle(_at(5), _chain("SPY", lost=1), _chain("QQQ", lost=1)))
     assert page is not None

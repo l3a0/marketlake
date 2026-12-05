@@ -2655,7 +2655,7 @@ lower value takes effect on the next cycle. [#533](https://github.com/l3a0/marke
 owns the measured choice of a value.
 
 A refused `config.yaml` stops capture. `load_config` runs every cycle and raises on a
-value it refuses, on a key it does not know and on a file that is not valid YAML, so the
+value it refuses, on a key under `guards:` it does not know and on a file that is not valid YAML, so the
 daemon exits on the next minute and restarts every 10 seconds into the same refusal. Each
 minute until the fix lands is lost. So make the change on a copy, check the copy loads the way the
 daemon will load it, and only then rename it into place.
@@ -2690,7 +2690,8 @@ daemon will load it, and only then rename it into place.
    ```
 
    It must print `10`. A traceback means the copy would stop capture, and `20` means the
-   key is not under `guards:`, so the edit would do nothing. Either way fix the copy, or
+   key is not under `guards:`, so the edit would do nothing. A misspelled `guards:` heading
+   also loads, and prints `20`. Either way fix the copy, or
    delete it and start again. The live file has not changed.
 
 4. Rename the copy into place. The next cycle reads it.
@@ -2699,18 +2700,39 @@ daemon will load it, and only then rename it into place.
    mv ~/.config/marketlake/config.yaml.new ~/.config/marketlake/config.yaml
    ```
 
-5. Every deploy renders `config.yaml` again from `config/vm.yaml`, so the edit lasts until
+5. Two minutes later, check that the daemon is still capturing. A refused config prints a
+   line starting `daemon:`, so this must print nothing.
+
+   ```bash
+   TZ=America/New_York journalctl -u com.marketlake.daemon --since '-2 min' -o cat | grep '^daemon:'
+   ```
+
+   When it prints a line, undo the change as step 6 says. Then watch whether the lower value
+   helps. On the Today strip, the minutes after the change should stop listing `http_429`
+   among their reasons. When they list `request_abandoned` instead, the cycle is now too
+   slow for its requests, so raise the value again.
+
+6. Every deploy renders `config.yaml` again from `config/vm.yaml`, so the edit lasts until
    the next one. To keep the lower value, add the same `guards:` section to
    `config/vm.yaml` in a pull request. To undo it sooner, repeat these steps with the key
-   removed.
+   removed, and step 3 then prints `20`, the default. Either way, note the time, the value
+   and what it did on [#533](https://github.com/l3a0/marketlake/issues/533), which owns the
+   choice of a value.
 
 The thresholds themselves are `partial_loss_page_minutes` and `partial_loss_window_minutes`
-under `guards:`. Change them with the same steps, checking the new value in step 3. The
-detector checks their values where it reads them rather than at load, so a value it refuses
-never stops capture. The page then decides at 6 of 30, and the daemon's journal holds one
+under `guards:`. Change them with the same steps, writing those keys in step 2. In step 3
+use this command instead, because `load_config` leaves the thresholds unchecked and only
+the daemon's threshold read refuses one.
+
+```bash
+~/marketlake/.venv/bin/python -c 'import os; from lake.config import load_config; from lake.partial_loss import checked_thresholds; g = load_config(os.path.expanduser("~/.config/marketlake/config.yaml.new")).guards; print(checked_thresholds(g.partial_loss_page_minutes, g.partial_loss_window_minutes))'
+```
+
+It must print the new pair, such as `(4, 60)`. A sentence instead names the value the
+daemon would refuse. A refused value never stops capture. The page then decides at 6 of 30, and the daemon's journal holds one
 line starting `partial_loss:` that names the refused value. That line appears only once a
-chain loses a window, since the detector reads its thresholds only then. A misspelled key or
-broken YAML still stops capture, which step 3 catches before the file goes live.
+chain loses a window, since the detector reads its thresholds only then. A misspelled guard
+constant or broken YAML still stops capture, which step 3 catches before the file goes live.
 
 ### Captured data not in the bucket
 
