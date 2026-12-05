@@ -276,6 +276,9 @@ class TestBusiest:
         assert busiest(snaps, 120) == 5
         assert busiest([], 30) == 0
 
+    def test_the_minutes_may_arrive_in_any_order(self) -> None:
+        assert busiest([at(m) for m in (42, 41, 40, 0)], 30) == 3
+
     def test_the_session_row_counts_each_column(self) -> None:
         whole = [request(at(1), w, "read_timeout") for w in (NEAR, MID, TAIL)]
         lines = (
