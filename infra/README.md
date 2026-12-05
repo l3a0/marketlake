@@ -2643,6 +2643,68 @@ printf 'ssh_public_key = "%s"\n' "$(cat ~/.ssh/marketlake_vm.pub)" >> ~/.config/
 Run each once. A second run adds a second line for the same name, which OpenTofu
 refuses. After the home address changes, edit the `owner_ssh_cidr` line in place.
 
+### When chains keep losing expirations
+
+`Capture at risk: chains losing expirations` means at least one chain kept landing data
+while Schwab refused some of its windows, in 6 of the last 30 minutes by default
+([#553](https://github.com/l3a0/marketlake/issues/553)). Capture continues, and each refused
+window leaves gap rows in that minute's segment. The usual cause is the rate limit, so the
+page names one lever: `capture_max_concurrency`, how many vendor requests a cycle has in
+flight at once, 20 by default. The cycle reads it from `config.yaml` every minute, so a
+lower value takes effect on the next cycle. [#533](https://github.com/l3a0/marketlake/issues/533)
+owns the measured choice of a value.
+
+A value the config check refuses stops capture. `load_config` runs every cycle, so the
+daemon exits on the next minute and restarts every 10 seconds into the same refusal, and
+each minute until the fix is lost. So keep a copy of the file before the edit, and read the
+journal on the next minute.
+
+1. As `ubuntu` on the VM, keep a copy of the config.
+
+   ```bash
+   cp -p ~/.config/marketlake/config.yaml ~/.config/marketlake/config.yaml.before-lever
+   ```
+
+2. Check whether the file already has a `guards:` section, where every guard constant sits.
+
+   ```bash
+   grep -n '^guards:' ~/.config/marketlake/config.yaml
+   ```
+
+   When it prints nothing, add the section with the lower value, here 10.
+
+   ```bash
+   printf 'guards:\n  capture_max_concurrency: 10\n' >> ~/.config/marketlake/config.yaml
+   ```
+
+   When it prints a line, add `  capture_max_concurrency: 10` under that line with an
+   editor instead, because a second `guards:` key would replace the first section.
+
+3. A minute later, read the daemon's journal.
+
+   ```bash
+   TZ=America/New_York journalctl -u com.marketlake.daemon --since "-2 min" | grep -E 'ConfigError|capture_max_concurrency'
+   ```
+
+   No line means the value was accepted. A line naming `capture_max_concurrency` means
+   capture has stopped, so put the copy back at once, and the next restart runs on it.
+
+   ```bash
+   mv ~/.config/marketlake/config.yaml.before-lever ~/.config/marketlake/config.yaml
+   ```
+
+4. Every deploy renders `config.yaml` again from `config/vm.yaml`, so the edit lasts until
+   the next one. To keep the lower value, add the same `guards:` section to
+   `config/vm.yaml` in a pull request. To undo the edit sooner, move the copy back as in
+   step 3.
+
+The thresholds themselves are `partial_loss_page_minutes` and `partial_loss_window_minutes`
+under `guards:`. The detector checks them where it reads them rather than at load, so a
+mistyped value never stops capture. The page then decides at 6 of 30, and the daemon's
+journal holds one line starting `partial_loss:` that names the refused value. That line
+appears only once a chain loses a window, since the detector reads its thresholds only
+then.
+
 ### Captured data not in the bucket
 
 A failed upload pages when the `compaction` and `evening-upload` checks go down, and nothing

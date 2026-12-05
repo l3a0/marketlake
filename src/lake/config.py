@@ -501,11 +501,11 @@ class GuardConstants:
     watchdog_page_minutes: int = 3
     # The partial-loss page fires when one chain lost some of its windows, while still
     # landing data, in this many of the last ``partial_loss_window_minutes`` minutes
-    # (marketlake #553). Replaying the timing files of 2026-09-28 through 2026-12-04, no
-    # session before the growth of 2026-11-24 held more than 4 such minutes on one chain in
-    # 30, and 6 of 30 paged every session of the growth but one. Neither is checked here,
-    # because a refusal at load stops capture: ``lake.partial_loss`` checks both where it
-    # reads them, and ``lake.partial_loss`` repeats the two defaults.
+    # (marketlake #553). The defaults come from replaying the timing files of 2026-09-28
+    # through 2026-12-04, and ``lake.partial_loss``'s docstring gives that record. Neither
+    # is checked here, because a refusal at load stops capture: ``lake.partial_loss`` checks
+    # both where it reads them, says so once in the daemon's journal, and decides at the
+    # defaults it repeats.
     partial_loss_page_minutes: int = 6
     partial_loss_window_minutes: int = 30
     # A chain snapshot is tagged *suspect* when its contract count falls below this
