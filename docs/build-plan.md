@@ -247,8 +247,11 @@ Slice 2 wraps the primitive in the market-hours loop and hardens it for a laptop
      gap class. Who hears about a given-up window depends on what else landed. A chain whose
      every window drifted is a whole-chain gap, and the watchdog is what speaks for a ticker
      that stopped producing data. A chain that lost one window lands as data carrying that
-     window's absence marker, which resets the watchdog rather than tripping it, so the marker
-     rows are what a reader has. It resets because it still holds contracts. A chain whose
+     window's absence marker, which resets the watchdog rather than tripping it, so for one
+     lost window the marker rows are what a reader has. A chain that keeps losing windows
+     pages as `Capture at risk: chains losing expirations`
+     ([#553](https://github.com/l3a0/marketlake/issues/553)). It resets because it still holds
+     contracts. A chain whose
      every successful window answered with no contract holds none, so it trips the watchdog
      as `contracts_absent` ([#326](https://github.com/l3a0/marketlake/issues/326)).
      The merge itself reads a whole body into scratch maps and copies them into the

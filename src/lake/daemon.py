@@ -201,7 +201,7 @@ from functools import partial
 from pathlib import Path
 from typing import Protocol
 
-from lake import control_plane, outbox, token_store
+from lake import control_plane, outbox, partial_loss, token_store
 from lake.alert import REFUSED, Message, Publisher, Transport
 from lake.bucket import connect as bucket_connect
 from lake.calendar import MARKET_TZ, Calendar, ExchangeCalendar, NotASession
@@ -1323,8 +1323,10 @@ def _alarm(
     session_clock: SessionClock,
     transport: Transport,
     pinger: Pinger,
-) -> tuple[Watchdog, Publisher, DeadMan, SchemaDriftObserver]:
-    """The watchdog, its publisher, the dead-man feed, and the schema-drift observer.
+) -> tuple[Watchdog, Publisher, DeadMan, SchemaDriftObserver, partial_loss.PartialLossDetector]:
+    """The watchdog, its publisher, the dead-man feed, and the two other cycle observers.
+
+    The other two are the schema-drift observer and the partial-loss detector.
 
     Both seams are handed in. Neither is defaulted here, because a default reaching a
     public endpoint is one a caller gets without asking, and the caller that most needs
@@ -1372,12 +1374,48 @@ def _alarm(
     # over is constructed in one function. The missing half of the schema policy's page, tracked
     # in #265, is a second detection on this same observer, so a second home for the state
     # would be a second thing to keep in step.
+    #
+    # The partial-loss detector reads its two thresholds live for the watchdog's reason,
+    # through ``_partial_loss_thresholds`` (marketlake #553).
     return (
         Watchdog(page_minutes=lambda: load_config(config_path).guards.watchdog_page_minutes),
         publisher,
         deadman,
         SchemaDriftObserver(),
+        partial_loss.PartialLossDetector(thresholds=_partial_loss_thresholds(config_path)),
     )
+
+
+def _partial_loss_thresholds(config_path: str | Path | None) -> Callable[[], tuple[int, int]]:
+    """Read the partial-loss thresholds from the config at each decision, checked.
+
+    ``load_config`` leaves the two thresholds unchecked, because it runs on every capture
+    cycle and a refusal there would stop capture over a setting only this page reads. So
+    they are checked here. A value that fails the check prints one line naming it, once
+    per distinct refusal, and the decision uses the pinned defaults, so a typo leaves the
+    page armed rather than silencing it or stopping capture. A config that will not load
+    at all raises, as the watchdog's threshold read does, and the cycle runner has
+    already raised on the same file by then.
+    """
+    refused: set[str] = set()
+
+    def read() -> tuple[int, int]:
+        guards = load_config(config_path).guards
+        checked = partial_loss.checked_thresholds(
+            guards.partial_loss_page_minutes, guards.partial_loss_window_minutes
+        )
+        if isinstance(checked, tuple):
+            return checked
+        if checked not in refused:
+            refused.add(checked)
+            print(
+                f"partial_loss: {checked}; deciding with the defaults, "
+                f"{partial_loss.DEFAULT_PAGE_MINUTES} of {partial_loss.DEFAULT_WINDOW_MINUTES}",
+                file=sys.stderr,
+            )
+        return partial_loss.DEFAULT_PAGE_MINUTES, partial_loss.DEFAULT_WINDOW_MINUTES
+
+    return read
 
 
 def _report_schema_version(
@@ -1584,7 +1622,7 @@ def run_loop_from_config(
     # of them reach it, naming the same reason each of them would have swallowed. Through
     # ``main`` the move is not even observable, because it wraps this call in
     # ``input_errors_exit`` and a raise from anywhere inside is one named line and exit 2.
-    watchdog, publisher, deadman, schema_drift = _alarm(
+    watchdog, publisher, deadman, schema_drift, partial_detector = _alarm(
         config_path, tickers_path, session_clock, transport, pinger
     )
     # Marketlake #130, and it sits here for two reasons. The publisher above is the one
@@ -1964,6 +2002,19 @@ def run_loop_from_config(
 
     def on_cycle(slot: datetime, result: CycleResult) -> None:
         raise_pages(watchdog.observe(result), slot)
+        # A chain that keeps losing some of its windows lands data every minute, so the
+        # watchdog resets on it and the dead-man stays fed. This is the page that hears it
+        # (marketlake #553).
+        lossy = partial_detector.observe(result)
+        if lossy is not None:
+            publisher.publish(
+                Message(
+                    event=partial_loss.PARTIAL_LOSS_EVENT,
+                    title=partial_loss.PARTIAL_LOSS_TITLE,
+                    body=partial_loss.page_body(lossy),
+                ),
+                now=slot,
+            )
         # A cycle that landed real data is the strongest evidence of life, and real data
         # means a data row, so a chain segment carrying only absence markers or nothing
         # at all does not count (marketlake #326). A cycle over an empty enabled roster

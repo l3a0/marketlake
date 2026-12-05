@@ -161,8 +161,10 @@ SEGMENT_WRITE_FAILED = "segment_write_failed"
 # no gap class at all. Who hears about a given-up window depends on what else landed. A chain
 # whose every window drifted is a whole-chain gap, and the watchdog is what speaks for a ticker
 # that stopped producing data. A chain that lost one window lands as data carrying that
-# window's absence marker, which resets the watchdog rather than tripping it, so the marker
-# rows are what a reader has. That was true before marketlake #305 and is unchanged by it.
+# window's absence marker, which resets the watchdog rather than tripping it, so for one lost
+# window the marker rows are what a reader has. That was true before marketlake #305 and is
+# unchanged by it. A chain that keeps losing windows pages through ``lake.partial_loss``
+# instead (marketlake #553).
 # It resets because it still holds contracts. A chain whose every successful window answered
 # with no contract holds none, so it trips the watchdog as ``contracts_absent`` (#326).
 CHAIN_SCHEMA_DRIFT = "chain_schema_drift"
