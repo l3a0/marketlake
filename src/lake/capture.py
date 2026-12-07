@@ -1308,6 +1308,22 @@ def _rate_limited_ranges(
     return ranges
 
 
+def _merge_contracts(
+    outcome: _WindowOutcome,
+    call_map: dict[str, dict[str, list]],
+    put_map: dict[str, dict[str, list]],
+) -> None:
+    """Add one outcome's contracts to the maps, after any already there for the same strike.
+
+    Each strike gets a new list, so the maps never share a list with ``outcome``.
+    """
+    for source, target in ((outcome.call_map, call_map), (outcome.put_map, put_map)):
+        for exp_key, bucket in source.items():
+            into = target.setdefault(exp_key, {})
+            for strike, contracts in bucket.items():
+                into[strike] = [*into.get(strike, []), *contracts]
+
+
 def _merge_resends(
     outcome: _WindowOutcome, resends: Sequence[tuple[_Resend, _WindowOutcome]]
 ) -> _WindowOutcome:
@@ -1321,8 +1337,9 @@ def _merge_resends(
     """
     if not resends:
         return outcome
-    call_map = {exp: dict(bucket) for exp, bucket in outcome.call_map.items()}
-    put_map = {exp: dict(bucket) for exp, bucket in outcome.put_map.items()}
+    call_map: dict[str, dict[str, list]] = {}
+    put_map: dict[str, dict[str, list]] = {}
+    _merge_contracts(outcome, call_map, put_map)
     failed = list(outcome.failed)
     header = outcome.header
     requests = list(outcome.requests)
@@ -1331,11 +1348,7 @@ def _merge_resends(
             continue
         place = [(f, t) for f, t, _ in failed].index(resend.span)
         failed[place : place + 1] = again.failed
-        for source, target in ((again.call_map, call_map), (again.put_map, put_map)):
-            for exp_key, bucket in source.items():
-                into = target.setdefault(exp_key, {})
-                for strike, contracts in bucket.items():
-                    into[strike] = [*into.get(strike, []), *contracts]
+        _merge_contracts(again, call_map, put_map)
         if header is None:
             header = again.header
         requests.extend(again.requests)
@@ -1374,7 +1387,9 @@ def _assemble_chain(
     ``outcomes`` parallels ``windows``. Merging in plan order is what makes a concurrent
     fetch reassemble the same snapshot a sequential one would. The first success in plan
     order supplies the header, ``failed[0]`` is the first failed range in plan order, and
-    the contracts are inserted in the order the windows were planned. The request records
+    the contracts are inserted in the order the windows were planned. One exception: a split
+    half re-sent after a 429 (rule 6 of ``_fetch_concurrently``) has its contracts inserted
+    after the rest of its window's. The request records
     follow the same plan order, and within one window the order its calls were made.
     """
     call_map: dict[str, dict[str, list]] = {}
@@ -1384,11 +1399,7 @@ def _assemble_chain(
     header_source: Mapping[str, object] | None = None
     for outcome in outcomes:
         requests.extend(outcome.requests)
-        for source, target in ((outcome.call_map, call_map), (outcome.put_map, put_map)):
-            for exp_key, bucket in source.items():
-                merged = target.setdefault(exp_key, {})
-                for strike, contracts in bucket.items():
-                    merged.setdefault(strike, []).extend(contracts)
+        _merge_contracts(outcome, call_map, put_map)
         failed.extend(outcome.failed)
         if header_source is None and outcome.header is not None:
             header_source = outcome.header
@@ -1530,18 +1541,17 @@ def _fetch_concurrently(
        would put the second ticker's whole chain behind the first's. Interleaving also
        starts every ticker's near-term windows, the densest, first.
     3. **Within one fetch, only this thread moves the clock.** Submissions are
-       ``guards.capture_stagger_ms`` apart, slept on the injected clock here, so a volley
-       leaves over about a second rather than in one instant, clear of Schwab's burst
-       rejection. This thread stamps each unit's ``fetch_ts`` just before its first
-       submission. Pool threads make vendor calls and parse the responses, and read the
-       clock once more to stamp when their own task finished. A unit's ``fetch_end_ts`` is
-       the latest of its tasks' finish stamps, so it is when the unit's last response
-       landed, whatever else was still being submitted. Reading the clock from a pool thread
-       is safe, since ``now`` changes nothing, and no pool thread ever sleeps on it or
-       advances it. Other threads do: each minute's cycle runs on a thread of its own, and
-       the daemon's loop thread waits on those cycles through the same clock (marketlake
-       #565). The real clock's sleep and wait change no shared value, and the test clock
-       takes a lock around every move.
+       ``guards.capture_stagger_ms`` apart, slept on the injected clock here, so a volley leaves
+       over about a second rather than in one instant. That does not keep it clear of Schwab's
+       burst rejection, which rule 6 answers. This thread stamps each unit's ``fetch_ts`` just
+       before its first submission. Pool threads make vendor calls and parse the responses, and
+       read the clock once more to stamp when their own task finished. A unit's ``fetch_end_ts``
+       is the latest of its tasks' finish stamps, so it is when the unit's last response landed,
+       whatever else was still being submitted. Reading the clock from a pool thread is safe,
+       since ``now`` changes nothing, and no pool thread ever sleeps on it or advances it. Other
+       threads do: each minute's cycle runs on a thread of its own, and the daemon's loop thread
+       waits on those cycles through the same clock (marketlake #565). The real clock's sleep
+       and wait change no shared value, and the test clock takes a lock around every move.
     4. **A unit is handed over as soon as its own tasks are done** (marketlake #563). A unit
        is one ticker's chain, every window of it, or the one quote request. Once the whole
        volley is submitted, this thread waits for the first task to finish among those still
@@ -1564,24 +1574,26 @@ def _fetch_concurrently(
        until they finish, and so is every task still running when a raise leaves early. A
        ``deadline`` of ``None`` waits for every task, as before.
     6. **A range Schwab refused with a 429 is sent once more, after the volley** (marketlake
-       #533). Refusals fall in the middle of the volley, and a request that leaves after a
-       429 has answered is rarely refused: from 2026-12-01 to 2026-12-04, 2.1% to 2.6% of
-       those leaving 0.25s to 1s after it, against 4.1% for the volley's 9th to 12th
-       requests. So when a window task comes back with a range failed under ``http_429`` on
-       its first request, ``_rate_limited_ranges``, this thread queues the range. It leaves
-       once three things hold: every first-round task has been submitted,
-       ``guards.capture_rate_limit_retry_pause_ms`` has passed since its 429 answered, and
-       the stagger has passed since the previous submission. The wait for it is the clock's,
-       until the earlier of the re-send's due instant and the bound, so a completion in the
-       meantime is still collected at once. The re-send runs ``_run_window`` over the range
-       under a ``_Deadline`` key of its own, with no transient retry, so no range is sent
-       more than twice. ``_merge_resends`` folds it into its window before the unit is handed
-       over, so a chain with a refused window is handed over after its re-send. A re-send the
-       bound refuses, or one still queued at the cut, leaves its range under ``http_429``. One
-       still running at the cut fails its range alone under ``request_abandoned``, and the
-       window keeps what its first round landed. The re-send is this thread's to send because
-       a pool thread never sleeps on the clock, by rule 3, and a re-send sent at once from
-       the task would land inside the volley that refused it.
+       #533). Refusals fall in the middle of the volley, and requests late in it are refused
+       less often. On exploratory evidence from first-round requests, 2026-12-01 to 2026-12-04,
+       Schwab refused 4.1% of a minute's 9th to 12th chain requests. Of its 13th onward it
+       refused 1.5% where no 429 had yet answered in that minute, and 3.1% where one had.
+       marketlake #1068 judges the re-send itself. When a window task comes back with a range
+       failed under ``http_429`` on its first request, ``_rate_limited_ranges``, this thread
+       queues the range. It leaves once three things hold: every first-round task has been
+       submitted, ``guards.capture_rate_limit_retry_pause_ms`` has passed since its 429
+       answered, and the stagger has passed since the previous submission. The wait for it is
+       the clock's, until the earlier of the re-send's due instant and the bound, so a
+       completion in the meantime is still collected at once. The re-send runs ``_run_window``
+       over the range under a ``_Deadline`` key of its own, with no transient retry, so no range
+       is sent more than twice. ``_merge_resends`` folds it into its window before the unit is
+       handed over, so a chain with a refused window is handed over after its re-send. A re-send
+       splits like any window, from depth 0, so a re-sent half gets a split budget of its own. A
+       re-send the bound refuses, or one still queued or waiting in the pool at the cut, leaves
+       its range under ``http_429``. One still running at the cut fails its range alone under
+       ``request_abandoned``, and the window keeps what its first round landed. The re-send is
+       this thread's to send because a pool thread never sleeps on the clock, by rule 3, and a
+       re-send sent at once from the task would land inside the volley that refused it.
 
     Below the cap some tasks wait in the pool's queue, so a unit's ``fetch_ts`` is when its
     first request was submitted, which can precede when it was sent. At the default cap of 20
@@ -2122,9 +2134,9 @@ def _fetch_window(
         error_class = _error_class(error) if response is None else f"http_{response.status}"
         note(error_class)
         if attempt == 1 and retry and _transient(response, error):
-            retry = deadline.send(unit, CHAINS, ticker=ticker, window=window)
-            if retry is not None:
-                call = retry
+            again = deadline.send(unit, CHAINS, ticker=ticker, window=window)
+            if again is not None:
+                call = again
                 continue
         failed.append((from_date, to_date, error_class))
         return

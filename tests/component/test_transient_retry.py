@@ -243,9 +243,10 @@ NOT_RETRIED = {
 
 @pytest.mark.parametrize("cap", [1, 20])
 @pytest.mark.parametrize(("first", "error_class"), NOT_RETRIED.values(), ids=NOT_RETRIED.keys())
-def test_every_other_failure_is_sent_once(lake_root, first, error_class, cap):
+def test_every_other_failure_gets_no_transient_retry(lake_root, first, error_class, cap):
     # The open tail, so a too-big reply cannot split and is given up at once. Every answer is
     # scripted twice, so a 429 sent again after the volley above a cap of 1 meets the same.
+    # That re-send is the one second request here, and the rate-limit tests cover it.
     vendor = _ScriptedVendor({("SPY", _d(31)): [first, first]})
     result = _run(vendor, lake_root, ManualClock(start=START), guards=_cap(cap))
 
