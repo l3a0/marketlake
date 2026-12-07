@@ -481,6 +481,10 @@ def require_bucket_settings(config: Config, target: BucketTarget | None = None) 
 # The largest ``capture_stagger_ms`` the config accepts. The field's comment carries why.
 _MAX_CAPTURE_STAGGER_MS = 1000
 
+# The largest ``capture_rate_limit_retry_pause_ms`` the config accepts. The field's comment
+# carries why.
+_MAX_CAPTURE_RATE_LIMIT_RETRY_PAUSE_MS = 10000
+
 # The range ``capture_request_bound_s`` accepts, in whole seconds. The field's comment
 # carries why.
 _MIN_CAPTURE_REQUEST_BOUND_S = 1
@@ -604,32 +608,53 @@ class GuardConstants:
     # design already answers in its own terms: anything else on the same credentials draws from
     # the daemon's 120.
     bars_request_budget: int = 100
-    # The capture cycle's two concurrency constants, marketlake #532. A cycle makes one request
-    # per chain-plan window per options ticker plus one batched quotes request, 19 at two tickers
-    # against the nine-window plan the machine ran on 2026-09-24. Fetched one at a time, a cycle
-    # costs the sum of them, and on that afternoon three cycles overran and lost four minutes.
+    # The capture cycle's two concurrency constants, marketlake #532. A cycle makes one request per
+    # chain-plan window per options ticker plus one batched quotes request, 19 at two tickers
+    # against the nine-window plan the machine ran on 2026-09-24, and 21 against the ten-window plan
+    # of every session from 2026-11-10 to 2026-12-04. A window refused with a 429 adds one more
+    # (marketlake #533). Fetched one at a time, a cycle costs the sum of them, and on that afternoon
+    # three cycles overran and lost four minutes.
     #
-    # The cap is how many requests are in flight at once. It is not the 120-a-minute ceiling,
-    # which limits requests per rolling minute and which firing them together does not change.
-    # At 20 today's 19 tasks go out in one round, so without a bound a cycle would overrun only
+    # The cap is how many requests are in flight at once. It is not the 120-a-minute ceiling, which
+    # limits requests per rolling minute and which firing them together does not change. At 20 the
+    # 19 tasks of 2026-09-24 went out in one round, so without a bound a cycle would overrun only
     # once its slowest window passed about 60s, against a mean of about 30s at a cap of 10. The
-    # bound below ends the cycle before that, so a slow window now costs its own window rather
-    # than the next minute (marketlake #597). What the cap risks is the burst rejection,
-    # whose threshold is unpublished and unmeasured. A cap of 1 fetches exactly as
-    # the cycle fetched before #532, with no pool and no stagger, so lowering it here rolls the
-    # fetch back on the next cycle. The token-refresh lock and the per-cycle client close from
-    # the same change stay in place at a cap of 1.
+    # bound below ends the cycle before that, so a slow window now costs its own window rather than
+    # the next minute (marketlake #597). What the cap risks is the burst rejection, whose threshold
+    # is unpublished. From 2026-12-01 to 2026-12-04 Schwab refused 2.1% of chain requests with a
+    # 429, most of them in the middle of the volley, and a refused window is now sent once more
+    # after it (marketlake #533). A cap of 1 fetches exactly as the cycle fetched before #532, with
+    # no pool, no stagger and no second request for a 429, so lowering it here rolls the fetch back
+    # on the next cycle. That is also the re-send's only off switch, since no pause stops it. Summed
+    # from the timing files of 2026-12-01 to 2026-12-04, a one-at-a-time fetch would take 21.2s a
+    # minute at the median and about 28s at the 95th percentile, and 5 of 1,624 minutes would pass
+    # the 55s bound. The token-refresh lock and the per-cycle client close from the same change stay
+    # in place at a cap of 1.
     capture_max_concurrency: int = 20
-    # The pause, in milliseconds, between two submissions to the pool, so a volley leaves over
-    # about a second rather than in one instant. The design's figure is "a few tens of
-    # milliseconds". It is slept on the injected clock by the thread that submits, and the
-    # whole of it comes out of the minute: 19 tasks spend 18 pauses before the last request
-    # leaves. So it is bounded at 1000 ms, which already spends 18 seconds of the minute on
-    # submission alone. The lever for a burst rejection is the cap above, not this pause. At
-    # a stagger of about 3 seconds the submission alone outruns the bound below, so the
-    # requests still waiting to leave at the bound are never sent and fail under
+    # The pause, in milliseconds, between two submissions to the pool, so a volley leaves over about
+    # a second rather than in one instant. The design's figure is "a few tens of milliseconds". It
+    # is slept on the injected clock by the thread that submits, and the whole of it comes out of
+    # the minute: 21 tasks spend 20 pauses before the last request leaves. So it is bounded at 1000
+    # ms, which already spends 20 seconds of the minute on submission alone. The levers for a burst
+    # rejection are the cap above and the re-send below, not this pause. It also spaces the re-sends
+    # from each other. At a stagger of about 3 seconds the submission alone outruns the bound below,
+    # so the requests still waiting to leave at the bound are never sent and fail under
     # ``request_abandoned``, every minute.
     capture_stagger_ms: int = 50
+    # How long, in milliseconds, a chain window Schwab refused with a 429 waits after that answer
+    # before it is sent once more, in the same cycle (marketlake #533). The re-send leaves only
+    # after the whole volley has, and the stagger above spaces re-sends from each other. The
+    # evidence for it is exploratory, and it comes from first-round requests, since nothing was
+    # re-sent before this. From 2026-12-01 to 2026-12-04 the chain requests late in the volley, the
+    # 13th onward, were refused 1.5% of the time where no 429 had yet answered in that minute, and
+    # 3.1% where one had. So a second request is refused far less often than the 4.1% of the
+    # volley's middle, though a 429 just answered makes it more likely, not less. The 1000 is an
+    # unmeasured choice: no request in those files left later than 0.8s after its minute's first 429
+    # answer. Whether it holds is marketlake #1068's to judge. A 429 answers about a second after
+    # the minute top, so at 1000 a re-send leaves about two seconds in, far inside the bound below,
+    # and the cap of 10000 keeps it there. At 0 a re-send still waits for the volley and the
+    # stagger. No value stops it, and only a concurrency cap of 1 does.
+    capture_rate_limit_retry_pause_ms: int = 1000
     # How long after its minute top a capture cycle waits on its requests, in seconds,
     # marketlake #597. A request not done by the minute's ``snap_ts`` plus this is abandoned:
     # its window or its quote batch is recorded under ``request_abandoned``, the chain lands
@@ -671,7 +696,7 @@ class GuardConstants:
         if unknown:
             raise ConfigError(f"unknown guard constant(s): {sorted(unknown)}")
         merged = replace(cls(), **dict(mapping))
-        # **Four fields are range-checked here, and the rest are not.** This one came first. A
+        # **Five fields are range-checked here, and the rest are not.** This one came first. A
         # zero or negative ``bars_request_budget`` stops the nightly bar fetch for ever, and it
         # does it without being refused anywhere: the run reports success, the ping goes out, and
         # the only thing saying the lake stopped fetching bars is one count on a report line
@@ -681,7 +706,7 @@ class GuardConstants:
         # through a walk.
         #
         # This is the instance and not the class. ``from_mapping`` type-checks no value but these
-        # four, because ``replace`` does not, and the other sixteen constants carry that gap.
+        # five, because ``replace`` does not, and the other sixteen constants carry that gap.
         # Marketlake #487 is the per-field range mechanism for all of them. Reaching for it here
         # would be fixing past the class, so each field a change added is checked at its own
         # site instead. The two partial-loss thresholds are checked by the daemon's
@@ -731,6 +756,17 @@ class GuardConstants:
                 f"got {stagger!r}: it is the pause in milliseconds between two capture requests, "
                 "and it comes out of the minute once per request; lower "
                 "capture_max_concurrency instead to answer a burst rejection"
+            )
+        pause = merged.capture_rate_limit_retry_pause_ms
+        if (
+            not isinstance(pause, int)
+            or isinstance(pause, bool)
+            or not 0 <= pause <= _MAX_CAPTURE_RATE_LIMIT_RETRY_PAUSE_MS
+        ):
+            raise ConfigError(
+                "capture_rate_limit_retry_pause_ms must be a whole number from 0 to "
+                f"{_MAX_CAPTURE_RATE_LIMIT_RETRY_PAUSE_MS}, got {pause!r}: it is how many "
+                "milliseconds a chain window refused with a 429 waits before it is sent once more"
             )
         bound = merged.capture_request_bound_s
         if (

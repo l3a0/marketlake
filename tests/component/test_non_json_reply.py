@@ -80,16 +80,21 @@ def test_a_chain_answered_429_with_html_is_recorded_as_a_429(lake_root):
 
 def test_the_timing_file_keeps_an_html_rejection_as_its_own_text(lake_root):
     """The request's timing line copies a rejected reply's body for the sub-code search. For a
-    page that is not JSON, that copy is the page, not the empty mapping standing in for it."""
+    page that is not JSON, that copy is the page, not the empty mapping standing in for it.
+
+    The window is sent once more after the volley (marketlake #533) and meets the same page,
+    so both of its lines carry it."""
     page = b"<html><body>Rate limit 429-005</body></html>"
     _cycle(lake_root, chain=FakeResponse(429, content=page), quotes=_QUOTES_OK)
 
     timing = LakePaths(lake_root).timing_path(date(2026, 8, 24))
     lines = request_lines(timing)
-    (chain,) = [line for line in lines if line["surface"] == "chains"]
-    assert (chain["status"], chain["error_class"]) == (429, "http_429")
-    assert chain["request_subcode"] == "429-005"
-    assert json.loads(chain["request_error_detail"])["body"] == page.decode()
+    chains = [line for line in lines if line["surface"] == "chains"]
+    assert len(chains) == 2
+    for chain in chains:
+        assert (chain["status"], chain["error_class"]) == (429, "http_429")
+        assert chain["request_subcode"] == "429-005"
+        assert json.loads(chain["request_error_detail"])["body"] == page.decode()
 
 
 def test_a_chain_answered_401_with_null_no_longer_takes_the_cycle_down(lake_root):

@@ -6,8 +6,9 @@ because nothing sent it again. These tests cover what the retry must do:
 
 1. Which failures are sent again. The httpx timeout, network and remote-protocol errors,
    read through a wrapper's cause, and a 5xx that is not the ``TooBigBody`` 502. Nothing
-   else, so a 429, an auth failure, a body of the wrong shape and a builtin ``TimeoutError``
-   are each sent once.
+   else, so an auth failure, a body of the wrong shape and a builtin ``TimeoutError`` are
+   each sent once. A chain window's 429 is sent once at a cap of 1, and above it once more
+   after the volley, which ``test_rate_limit_resend.py`` covers (marketlake #533).
 2. What a retried window records. A retry that succeeds lands the window whole, both
    attempts fail under the retry's class, and the retry's reply takes every branch a first
    reply takes.
@@ -242,15 +243,18 @@ NOT_RETRIED = {
 
 @pytest.mark.parametrize("cap", [1, 20])
 @pytest.mark.parametrize(("first", "error_class"), NOT_RETRIED.values(), ids=NOT_RETRIED.keys())
-def test_every_other_failure_is_sent_once(lake_root, first, error_class, cap):
-    # The open tail, so a too-big reply cannot split and is given up at once.
-    vendor = _ScriptedVendor({("SPY", _d(31)): [first]})
+def test_every_other_failure_gets_no_transient_retry(lake_root, first, error_class, cap):
+    # The open tail, so a too-big reply cannot split and is given up at once. Every answer is
+    # scripted twice, so a 429 sent again after the volley above a cap of 1 meets the same.
+    # That re-send is the one second request here, and the rate-limit tests cover it.
+    vendor = _ScriptedVendor({("SPY", _d(31)): [first, first]})
     result = _run(vendor, lake_root, ManualClock(start=START), guards=_cap(cap))
 
-    assert vendor.calls[("SPY", _d(31))] == 1
+    sent = 2 if (error_class, cap) == ("http_429", 20) else 1
+    assert vendor.calls[("SPY", _d(31))] == sent
     rows = _rows(result, CHAINS, "SPY")
     assert _markers(rows) == [(_d(31).isoformat(), None, error_class)]
-    assert len(_window_lines(lake_root, "SPY", _d(31).isoformat())) == 1
+    assert len(_window_lines(lake_root, "SPY", _d(31).isoformat())) == sent
 
 
 def test_the_predicate_reads_the_cause_chain_and_stops_at_a_loop():

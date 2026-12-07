@@ -4,8 +4,9 @@ A chain is fetched in date windows, and a window the vendor refuses costs part o
 minute. The partial-loss detector in ``lake.partial_loss`` pages when one chain keeps losing
 windows. Its thresholds were chosen by replaying the timing files of 49 sessions (marketlake
 #553), and that replay has to run again whenever the thing it measured changes: a new capture
-concurrency (marketlake #533), a larger roster, or a proposed threshold. This tool is that
-replay, so each run reads the same rules rather than code written again for the occasion.
+concurrency or the re-send of a refused window (marketlake #1068), a larger roster, or a
+proposed threshold. This tool is that replay, so each run reads the same rules rather than
+code written again for the occasion.
 
 It reads the timing files ``lake.timing`` writes, ``journal/timing/date=YYYY-MM-DD.jsonl``,
 which the nightly backup copies to the bucket under ``lake/journal/timing/``. It reads local
@@ -71,7 +72,7 @@ disagrees. From 2026-10-13 to 2026-11-09 the lake held 50 ticker-minutes with an
 gap row (https://github.com/l3a0/marketlake/issues/533#issuecomment-6757468339), while the
 timing files hold an ``http_429`` line in only 47, so 3 are missing from the input itself.
 
-**How to read a result.** A capture concurrency (marketlake #533) is judged on failed
+**How to read a result.** A capture concurrency (marketlake #1068) is judged on failed
 windows per window sent, over a number of sessions and a smallest effect both written down
 before the sessions are read. One session before and one after a change is no evidence,
 because the partial minutes per session swing by more than tenfold from one day to the next.

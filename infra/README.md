@@ -2651,8 +2651,17 @@ while Schwab refused some of its windows, in 6 of the last 30 minutes by default
 window leaves gap rows in that minute's segment. The usual cause is the rate limit, so the
 page names one lever: `capture_max_concurrency`, how many vendor requests a cycle has in
 flight at once, 20 by default. The cycle reads it from `config.yaml` every minute, so a
-lower value takes effect on the next cycle. [#533](https://github.com/l3a0/marketlake/issues/533)
-owns the measured choice of a value.
+lower value takes effect on the next cycle. Nearly every window Schwab refused with a 429
+was sent once more after the volley before it counted here
+([#533](https://github.com/l3a0/marketlake/issues/533)), so the page usually means the second
+request was refused too. Three kinds of window count without one: a re-send the cycle's bound
+stopped, a window whose 429 answered its retry after a timeout or 5xx, and every window at a
+cap of 1. A cap of 1 stops the re-sends together with the parallel fetch. Summed from the
+timing files of 2026-12-01 to 2026-12-04, fetching one request at a time would take 21.2s a
+minute at the median and about 28s at the 95th percentile, and 5 of 1,624 minutes would pass the
+cycle's 55s bound. No drill has run a cap of 1 on the VM. No value of the cap has been
+measured against the 20 it replaces.
+`python -m lake.partial_replay` judges one from the timing files of the sessions it ran.
 
 A refused `config.yaml` stops capture. `load_config` runs every cycle and raises on a
 value it refuses, on a key under `guards:` it does not know and on a file that is not valid YAML, so the
@@ -2716,8 +2725,8 @@ daemon will load it, and only then rename it into place.
    the next one. To keep the lower value, add the same `guards:` section to
    `config/vm.yaml` in a pull request. To undo it sooner, repeat these steps with the key
    removed, and step 3 then prints `20`, the default. Either way, note the time, the value
-   and what it did on [#533](https://github.com/l3a0/marketlake/issues/533), which owns the
-   choice of a value.
+   and what it did on [#1068](https://github.com/l3a0/marketlake/issues/1068), which judges
+   the re-send and the levers after it.
 
 The thresholds themselves are `partial_loss_page_minutes` and `partial_loss_window_minutes`
 under `guards:`. Change them with the same steps, writing those keys in step 2. In step 3

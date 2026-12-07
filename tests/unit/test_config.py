@@ -366,6 +366,37 @@ def test_a_stagger_outside_zero_to_a_second_is_refused(raw: str):
         GuardConstants.from_mapping(yaml.safe_load(raw))
 
 
+# -- the pause before a 429's re-send, marketlake #533 -----------------------------------
+
+
+def test_the_rate_limit_retry_pause_default_is_pinned_and_its_edges_are_accepted():
+    """1000 by the timing files' reading, and the two ends of the accepted range, 0 and 10000."""
+    assert GuardConstants().capture_rate_limit_retry_pause_ms == 1000
+    assert type(GuardConstants().capture_rate_limit_retry_pause_ms) is int
+    for edge in (0, 10000):
+        guards = GuardConstants.from_mapping({"capture_rate_limit_retry_pause_ms": edge})
+        assert guards.capture_rate_limit_retry_pause_ms == edge
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "capture_rate_limit_retry_pause_ms: -1",
+        "capture_rate_limit_retry_pause_ms: 10001",
+        "capture_rate_limit_retry_pause_ms: yes",
+        "capture_rate_limit_retry_pause_ms: 0.5",
+        "capture_rate_limit_retry_pause_ms: '1000'",
+        "capture_rate_limit_retry_pause_ms:",
+    ],
+)
+def test_a_rate_limit_retry_pause_outside_zero_to_ten_seconds_is_refused(raw: str):
+    """A negative pause would send the re-send before its 429 answered, and a string or a
+    missing value would raise ``TypeError`` inside the cycle, so each is refused at load.
+    """
+    with pytest.raises(ConfigError, match="capture_rate_limit_retry_pause_ms"):
+        GuardConstants.from_mapping(yaml.safe_load(raw))
+
+
 # -- the capture cycle's request bound, marketlake #597 ----------------------------------
 
 
