@@ -2651,8 +2651,11 @@ while Schwab refused some of its windows, in 6 of the last 30 minutes by default
 window leaves gap rows in that minute's segment. The usual cause is the rate limit, so the
 page names one lever: `capture_max_concurrency`, how many vendor requests a cycle has in
 flight at once, 20 by default. The cycle reads it from `config.yaml` every minute, so a
-lower value takes effect on the next cycle. [#533](https://github.com/l3a0/marketlake/issues/533)
-owns the measured choice of a value.
+lower value takes effect on the next cycle. Each window Schwab refused with a 429 was already
+sent once more after the volley before it counted here
+([#533](https://github.com/l3a0/marketlake/issues/533)), so the page means the second request
+was refused too. No value of the cap has been measured against the 20 it replaces.
+`python -m lake.partial_replay` judges one from the timing files of the sessions it ran.
 
 A refused `config.yaml` stops capture. `load_config` runs every cycle and raises on a
 value it refuses, on a key under `guards:` it does not know and on a file that is not valid YAML, so the

@@ -314,9 +314,10 @@ def _transient(response: VendorResponse | None, error: Exception | None) -> bool
     The design names a timeout, a 5xx and a reset. A raised failure qualifies by
     ``is_transient_failure``, and a reply by a status from 500 to 599 that is not the
     ``TooBigBody`` 502, which is a size signal and splits instead. Nothing else is sent
-    again. A 429 is a rate-limit rejection, and a retry inside the same volley only adds
-    to it (marketlake #533). A 401 or 403 is auth death, and a body that is the wrong
-    shape or too big comes back the same way the second time.
+    again from inside the task. A 429 is a rate-limit rejection, and a retry inside the same
+    volley only adds to it, so a chain window's 429 is sent again later, after the volley,
+    by ``_fetch_concurrently``'s rule 6 (marketlake #533). A 401 or 403 is auth death, and a
+    body that is the wrong shape or too big comes back the same way the second time.
     """
     if error is not None:
         return is_transient_failure(error)
@@ -1123,6 +1124,8 @@ def fetch_chain(
        exception, or a body that will not merge, is recorded with its own error class and
        never split. A transient one, a timeout, a 5xx or a reset, is sent once more first
        while the bound has not passed (marketlake #558), and ``_fetch_window`` carries how.
+       Above a cap of 1, a range whose first request drew a 429 is sent once more after the
+       volley (marketlake #533), and ``_fetch_concurrently``'s rule 6 carries how.
     3. **Nothing captured.** If no window succeeded, ``body`` is ``None`` and
        ``error_class`` carries the first failed window's class. So an all-401 chain reads
        as ``http_401`` and the failure model still sees auth death on the chain surface.
@@ -1205,6 +1208,8 @@ def _run_window(
     to_date: date | None,
     *,
     deadline: _Deadline,
+    unit: object | None = None,
+    retry: bool = True,
 ) -> _WindowOutcome:
     """Fetch one plan window, splitting it if it comes back too big, into its own maps.
 
@@ -1214,6 +1219,10 @@ def _run_window(
     for the timing file (marketlake #531), and ``now`` changes nothing, so that is safe from
     a pool thread. The one thing it shares is ``deadline``, which each request passes before
     it is sent and files its record with, under the window's own key, ``_window_key``.
+
+    A re-send of a range Schwab refused with a 429 (marketlake #533) runs here too. It passes
+    a ``unit`` of its own, so its requests are filed apart from its window's first round, and
+    ``retry`` false, so it makes no transient retry, since a re-send is itself a retry.
     """
     call_map: dict[str, dict[str, list]] = {}
     put_map: dict[str, dict[str, list]] = {}
@@ -1234,7 +1243,8 @@ def _run_window(
         header_holder,
         requests,
         deadline=deadline,
-        unit=_window_key(ticker, (from_date, to_date)),
+        unit=_window_key(ticker, (from_date, to_date)) if unit is None else unit,
+        retry=retry,
     )
     return _WindowOutcome(
         call_map,
@@ -1248,6 +1258,88 @@ def _run_window(
 def _window_key(ticker: str, window: tuple[date, date | None]) -> tuple[object, ...]:
     """The key one plan window's requests are filed under in a ``_Deadline``, splits included."""
     return (ticker, *window)
+
+
+# The marker a re-send's key in a ``_Deadline`` carries after its plan window's key, so a cut
+# at the bound tells the re-send's requests from its window's first round. A sentinel, so no
+# date can collide with it.
+_RESEND = object()
+
+
+@dataclass(frozen=True)
+class _Resend:
+    """One range of a plan window that Schwab refused with a 429, to be sent once more.
+
+    ``due`` is the earliest instant it may leave, its 429 answer plus the pause. ``index``
+    is its plan window's place in the plan, and ``span`` the range itself, the whole window
+    or one split half of it.
+    """
+
+    due: datetime
+    ticker: str
+    index: int
+    span: tuple[date, date | None]
+
+    def key(self, windows: Sequence[tuple[date, date | None]]) -> tuple[object, ...]:
+        """The key this re-send's requests are filed under in a ``_Deadline``."""
+        return (*_window_key(self.ticker, windows[self.index]), _RESEND, *self.span)
+
+
+def _rate_limited_ranges(
+    outcome: _WindowOutcome,
+) -> list[tuple[tuple[date, date | None], datetime]]:
+    """The ranges of one window's first round that earn a re-send, each with its 429's answer.
+
+    A range qualifies when it failed under ``http_429`` and made exactly one request, so the
+    429 answered its first attempt. A range whose transient retry drew the 429 has already
+    sent twice, and #558's rule that a retry is never itself retried keeps it there.
+    """
+    ranges = []
+    for from_date, to_date, error_class in outcome.failed:
+        if error_class != "http_429":
+            continue
+        sent = [
+            record
+            for record in outcome.requests
+            if (record.window_start, record.window_end) == (from_date, to_date)
+        ]
+        if len(sent) == 1:
+            ranges.append(((from_date, to_date), sent[0].end))
+    return ranges
+
+
+def _merge_resends(
+    outcome: _WindowOutcome, resends: Sequence[tuple[_Resend, _WindowOutcome]]
+) -> _WindowOutcome:
+    """One window's first round with its re-sends folded in, as if fetched in that order.
+
+    Each re-send's outcome takes the place of the failed range it re-sent: its contracts join
+    the window's, and its own failures, none if it landed, replace the range's 429. A re-send
+    that made no request, because the bound refused it or cut it before it was sent, leaves
+    the range under the class that lost it. The re-send's requests follow the first round's,
+    in the order they were made.
+    """
+    if not resends:
+        return outcome
+    call_map = {exp: dict(bucket) for exp, bucket in outcome.call_map.items()}
+    put_map = {exp: dict(bucket) for exp, bucket in outcome.put_map.items()}
+    failed = list(outcome.failed)
+    header = outcome.header
+    requests = list(outcome.requests)
+    for resend, again in sorted(resends, key=lambda item: item[0].due):
+        if not again.requests:
+            continue
+        place = [(f, t) for f, t, _ in failed].index(resend.span)
+        failed[place : place + 1] = again.failed
+        for source, target in ((again.call_map, call_map), (again.put_map, put_map)):
+            for exp_key, bucket in source.items():
+                into = target.setdefault(exp_key, {})
+                for strike, contracts in bucket.items():
+                    into[strike] = [*into.get(strike, []), *contracts]
+        if header is None:
+            header = again.header
+        requests.extend(again.requests)
+    return _WindowOutcome(call_map, put_map, tuple(failed), header, tuple(requests))
 
 
 def _abandoned_window(
@@ -1422,7 +1514,7 @@ def _fetch_concurrently(
 
     Marketlake #532. A cycle's requests used to run one after another, so its wall time was
     their sum, and on 2026-09-24 three cycles ran past their minute and lost four. Here they
-    run concurrently, at most ``guards.capture_max_concurrency`` at once. Five rules shape
+    run concurrently, at most ``guards.capture_max_concurrency`` at once. Six rules shape
     how.
 
     1. **One flat pool, bounded by the cap.** Every (ticker, window) pair is one task, and
@@ -1471,10 +1563,30 @@ def _fetch_concurrently(
        are handed to ``on_abandoned``, for a caller that must not close what they use
        until they finish, and so is every task still running when a raise leaves early. A
        ``deadline`` of ``None`` waits for every task, as before.
+    6. **A range Schwab refused with a 429 is sent once more, after the volley** (marketlake
+       #533). Refusals fall in the middle of the volley, and a request that leaves after a
+       429 has answered is rarely refused: from 2026-12-01 to 2026-12-04, 2.1% to 2.6% of
+       those leaving 0.25s to 1s after it, against 4.1% for the volley's 9th to 12th
+       requests. So when a window task comes back with a range failed under ``http_429`` on
+       its first request, ``_rate_limited_ranges``, this thread queues the range. It leaves
+       once three things hold: every first-round task has been submitted,
+       ``guards.capture_rate_limit_retry_pause_ms`` has passed since its 429 answered, and
+       the stagger has passed since the previous submission. The wait for it is the clock's,
+       until the earlier of the re-send's due instant and the bound, so a completion in the
+       meantime is still collected at once. The re-send runs ``_run_window`` over the range
+       under a ``_Deadline`` key of its own, with no transient retry, so no range is sent
+       more than twice. ``_merge_resends`` folds it into its window before the unit is handed
+       over, so a chain with a refused window is handed over after its re-send. A re-send the
+       bound refuses, or one still queued at the cut, leaves its range under ``http_429``. One
+       still running at the cut fails its range alone under ``request_abandoned``, and the
+       window keeps what its first round landed. The re-send is this thread's to send because
+       a pool thread never sleeps on the clock, by rule 3, and a re-send sent at once from
+       the task would land inside the volley that refused it.
 
     Below the cap some tasks wait in the pool's queue, so a unit's ``fetch_ts`` is when its
     first request was submitted, which can precede when it was sent. At the default cap of 20
-    today's 19 tasks never queue.
+    a cycle of more than 20 tasks queues its last few, as the 21 of every session from
+    2026-11-10 to 2026-12-04 did. A re-send joins the same pool and can queue the same way.
 
     A task never raises into the cycle. A window task that raised is recorded as that
     window failing, under its exception's class, the way ``_fetch_window`` records a raised
@@ -1485,6 +1597,7 @@ def _fetch_concurrently(
     if tasks == 0:
         return _Fetched({}, None)
     stagger = guards.capture_stagger_ms / 1000
+    pause = timedelta(milliseconds=guards.capture_rate_limit_retry_pause_ms)
     bound = _Deadline(clock, deadline)
     started: dict[object, datetime] = {}
     chain_futures: dict[str, list[Future]] = {ticker: [] for ticker in tickers}
@@ -1493,6 +1606,14 @@ def _fetch_concurrently(
     chains: dict[str, tuple[list[_WindowOutcome], datetime, datetime]] = {}
     quotes: _QuoteFetch | None = None
     left = {ticker: len(windows) for ticker in tickers}
+    # The re-sends of rule 6. ``queued`` holds the ranges waiting to leave, earliest due
+    # first. ``resend_of`` names what a submitted re-send's future is for, and ``resent``
+    # collects each window's finished re-sends by its plan index.
+    queued: list[_Resend] = []
+    resend_of: dict[Future, _Resend] = {}
+    resent: dict[tuple[str, int], list[tuple[_Resend, _WindowOutcome]]] = {}
+    finished_at: dict[str, datetime] = {}
+    last_submit: datetime | None = None
 
     def hand_over_quotes(fetched: _QuoteFetch) -> None:
         nonlocal quotes
@@ -1506,6 +1627,16 @@ def _fetch_concurrently(
         chains[ticker] = (outcomes, started[ticker], fetch_end_ts)
         if on_chain is not None:
             on_chain(ticker, *chains[ticker])
+
+    def merged(ticker: str, index: int, outcome: _WindowOutcome) -> _WindowOutcome:
+        return _merge_resends(outcome, resent.get((ticker, index), ()))
+
+    def queue_resends(ticker: str, index: int, result: _TaskResult) -> None:
+        outcome = _window_outcome(result, windows[index])
+        for span, answered in _rate_limited_ranges(outcome):
+            queued.append(_Resend(answered + pause, ticker, index, span))
+            left[ticker] += 1
+        queued.sort(key=lambda resend: resend.due)
 
     def collect(future: Future) -> None:
         unit = unit_of[future]
@@ -1526,14 +1657,32 @@ def _fetch_concurrently(
                 )
             )
             return
+        resend = resend_of.get(future)
+        result: _TaskResult | None = None
+        if resend is not None:
+            result = _task_result(future)
+            resent.setdefault((unit, resend.index), []).append(
+                (resend, _window_outcome(result, resend.span))
+            )
+        elif future.exception() is None:
+            result = future.result()
+            queue_resends(unit, chain_futures[unit].index(future), result)
+        # A first-round task that raised past ``Exception`` has no reply to re-send. It is
+        # left for the hand-over below to re-raise, once its unit's last task is done, as
+        # ``_timed`` says.
+        if result is not None:
+            finished_at[unit] = max(finished_at.get(unit, result.finished_at), result.finished_at)
         left[unit] -= 1
         if left[unit]:
             return
         results = [_task_result(f) for f in chain_futures[unit]]
         hand_over_chain(
             unit,
-            [_window_outcome(r, w) for r, w in zip(results, windows, strict=True)],
-            max(r.finished_at for r in results),
+            [
+                merged(unit, index, _window_outcome(r, w))
+                for index, (r, w) in enumerate(zip(results, windows, strict=True))
+            ],
+            finished_at[unit],
         )
 
     pool = ThreadPoolExecutor(
@@ -1543,10 +1692,14 @@ def _fetch_concurrently(
     reported = False
     try:
 
-        def submit(unit: object, fn: Callable[..., object], *args: object) -> Future:
-            if submitted and stagger and not bound.passed():
+        def submit(
+            unit: object, fn: Callable[..., object], *args: object, paced: bool = True
+        ) -> Future:
+            nonlocal last_submit
+            if paced and submitted and stagger and not bound.passed():
                 clock.sleep(stagger)
-            started.setdefault(unit, clock.now())
+            last_submit = clock.now()
+            started.setdefault(unit, last_submit)
             if bound.passed():
                 # Submission stops at the bound. The task runs here instead, where its check
                 # before the vendor call refuses it at once, so it sends nothing and its
@@ -1557,6 +1710,27 @@ def _fetch_concurrently(
                 future = pool.submit(_timed, clock, fn, *args)
             submitted.append(future)
             unit_of[future] = unit
+            return future
+
+        def submit_resend(resend: _Resend) -> Future:
+            from_date, to_date = resend.span
+            future = submit(
+                resend.ticker,
+                partial(
+                    _run_window,
+                    clock,
+                    vendor,
+                    guards,
+                    resend.ticker,
+                    from_date,
+                    to_date,
+                    deadline=bound,
+                    unit=resend.key(windows),
+                    retry=False,
+                ),
+                paced=False,
+            )
+            resend_of[future] = resend
             return future
 
         if symbols:
@@ -1580,16 +1754,29 @@ def _fetch_concurrently(
                 )
 
         pending = set(submitted)
-        while pending and not bound.passed():
-            for future in clock.wait(pending, bound.at):
+        while (pending or queued) and not bound.passed():
+            until = bound.at
+            if queued:
+                assert last_submit is not None  # a re-send follows a submitted first round
+                due = max(queued[0].due, last_submit + timedelta(seconds=stagger))
+                if clock.now() >= due:
+                    pending.add(submit_resend(queued.pop(0)))
+                    continue
+                until = due if until is None else min(due, until)
+            if not pending:
+                assert until is not None  # a queued re-send gives the wait an instant
+                clock.sleep(max(0.0, (until - clock.now()).total_seconds()))
+                continue
+            for future in clock.wait(pending, until):
                 pending.discard(future)
                 collect(future)
-        if not pending:
+        if not pending and not queued:
             return _Fetched({ticker: chains[ticker] for ticker in tickers}, quotes)
 
         # The bound has passed with tasks still pending. Cut first, so nothing further is
         # sent, then take stock. A task that finished between the last wait and the cut is
-        # collected as it stands. Every other one is abandoned.
+        # collected as it stands. Every other one is abandoned. A re-send still queued was
+        # never sent, and its range keeps the class that lost it.
         calls = bound.cut()
         for future in [f for f in submitted if f in pending and f.done()]:
             pending.discard(future)
@@ -1619,16 +1806,27 @@ def _fetch_concurrently(
                     tuple(call.at_the_bound(at) for call in sent if call is not running),
                 )
             )
+        for future, resend in resend_of.items():
+            if future in pending:
+                # A re-send still running at the bound fails its range alone, under the
+                # abandon class, with its request's line as the bound left it. What the
+                # window's first round landed stays.
+                abandoned = _abandoned_window(resend.span, calls.get(resend.key(windows), ()), at)
+                resent.setdefault((resend.ticker, resend.index), []).append((resend, abandoned))
         for ticker in tickers:
             if ticker in chains:
                 continue
             outcomes = []
-            for future, window in zip(chain_futures[ticker], windows, strict=True):
+            for index, (future, window) in enumerate(
+                zip(chain_futures[ticker], windows, strict=True)
+            ):
                 if future in pending:
                     key = _window_key(ticker, window)
                     outcomes.append(_abandoned_window(window, calls.get(key, ()), at))
                 else:
-                    outcomes.append(_window_outcome(_task_result(future), window))
+                    outcomes.append(
+                        merged(ticker, index, _window_outcome(_task_result(future), window))
+                    )
             # The unit ended at the bound, which is when its last task was given up on.
             hand_over_chain(ticker, outcomes, at)
         return _Fetched({ticker: chains[ticker] for ticker in tickers}, quotes)
@@ -1775,6 +1973,7 @@ def _fetch_window(
     *,
     deadline: _Deadline,
     unit: object,
+    retry: bool = True,
 ) -> None:
     """Fetch one date window, splitting only a genuine size failure at its midpoint.
 
@@ -1876,9 +2075,14 @@ def _fetch_window(
     that will not merge records ``chain_schema_drift``, and a 2xx lands. A retry is never
     itself retried, and a split's halves each get their own. Retrying a window that
     already failed fast can put two requests inside one stagger while the volley is still
-    going out. If that draws a 429, the window records ``http_429``, and marketlake #533
-    owns the stagger's answer to a burst. A pool thread never sleeps on the clock to spread
-    them, per ``_fetch_concurrently``'s rule 3.
+    going out. If that draws a 429, the window records ``http_429`` and is not sent a third
+    time. A pool thread never sleeps on the clock to spread them, per
+    ``_fetch_concurrently``'s rule 3. ``retry`` false turns this retry off, for a re-send of
+    a range refused with a 429, which is a retry already.
+
+    **A 429 on a first request is not this function's to answer.** It records ``http_429``
+    and returns, and above a cap of 1 ``_fetch_concurrently`` sends the range once more after
+    the volley, by its rule 6 (marketlake #533). At a cap of 1 nothing sends it again.
     """
     window = (from_date, to_date)
     call = deadline.send(unit, CHAINS, ticker=ticker, window=window)
@@ -1917,7 +2121,7 @@ def _fetch_window(
         # the window.
         error_class = _error_class(error) if response is None else f"http_{response.status}"
         note(error_class)
-        if attempt == 1 and _transient(response, error):
+        if attempt == 1 and retry and _transient(response, error):
             retry = deadline.send(unit, CHAINS, ticker=ticker, window=window)
             if retry is not None:
                 call = retry
@@ -1983,6 +2187,7 @@ def _fetch_window(
         requests,
         deadline=deadline,
         unit=unit,
+        retry=retry,
     )
     _fetch_window(
         clock,
@@ -1999,6 +2204,7 @@ def _fetch_window(
         requests,
         deadline=deadline,
         unit=unit,
+        retry=retry,
     )
 
 

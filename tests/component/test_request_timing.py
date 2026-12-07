@@ -741,7 +741,9 @@ class _StillVendor:
 def test_the_pool_writes_one_line_per_request_in_plan_order(lake_root):
     # Through #532's pool the requests run concurrently and land in any order. The chain's
     # lines still follow the plan, each line keeps its own window's outcome, and the quote
-    # batch gets its line, all written once by the cycle after the minute is durable.
+    # batch gets its line, all written once by the cycle after the minute is durable. The
+    # tail's 429 is sent once more after the volley (#533), and its second line follows the
+    # first.
     clock = ManualClock(start=_CLOCK_START)
     vendor = _StillVendor(
         windows={
@@ -765,6 +767,7 @@ def test_the_pool_writes_one_line_per_request_in_plan_order(lake_root):
     chains = [line for line in lines if line["surface"] == CHAINS]
     assert [(line["window_start"], line["status"], line["request_subcode"]) for line in chains] == [
         (NEAR[0], 200, None),
+        (TAIL[0], 429, "429-005"),
         (TAIL[0], 429, "429-005"),
     ]
     assert chains[0]["request_headers_ts"] == _iso(2)
