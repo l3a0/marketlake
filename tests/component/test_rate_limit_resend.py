@@ -632,6 +632,11 @@ def test_a_quote_re_send_held_past_the_bound_gaps_the_batch_and_is_handed_over(l
     assert (refused["status"], refused["error_class"]) == (429, "http_429")
     assert (resent["status"], resent["error_class"]) == (None, ABANDONED)
     assert resent["request_end_ts"] == _utc(BOUND).isoformat()
+    # The abandoned line starts when the re-send left, the pause after the 429 answered, not
+    # at the batch's first submission.
+    assert datetime.fromisoformat(resent["request_start_ts"]) - datetime.fromisoformat(
+        refused["request_end_ts"]
+    ) >= timedelta(milliseconds=1000)
     # The rows end at the bound, when the re-send was given up on.
     rows = _rows(result, QUOTES, "SPY")
     assert {r["fetch_end_ts"] for r in rows} == {_utc(BOUND).isoformat()}
