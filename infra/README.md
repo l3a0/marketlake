@@ -2656,8 +2656,9 @@ was sent once more after the volley before it counted here
 ([#533](https://github.com/l3a0/marketlake/issues/533)), so the page usually means the second
 request was refused too. Three kinds of window count without one: a re-send the cycle's bound
 stopped, a window whose 429 answered its retry after a timeout or 5xx, and every window at a
-cap of 1. A cap of 1 stops the re-sends together with the parallel fetch. Summed from the
-timing files of 2026-12-01 to 2026-12-04, fetching one request at a time would take 21.2s a
+cap of 1. A cap of 1 stops the re-sends, the quote batch's included
+([#1067](https://github.com/l3a0/marketlake/issues/1067)), together with the parallel fetch.
+Summed from the timing files of 2026-12-01 to 2026-12-04, fetching one request at a time would take 21.2s a
 minute at the median and about 28s at the 95th percentile, and 5 of 1,624 minutes would pass the
 cycle's 55s bound. No drill has run a cap of 1 on the VM. No value of the cap has been
 measured against the 20 it replaces.

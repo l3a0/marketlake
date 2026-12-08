@@ -534,7 +534,7 @@ def test_a_quote_batch_whose_transient_retry_drew_the_429_is_not_re_sent(lake_ro
     assert _quote_calls(lake_root) == [(503, "http_503"), (429, "http_429")]
 
 
-@pytest.mark.parametrize("status", [401, 403, 428, 430, 499])
+@pytest.mark.parametrize("status", [400, 401, 403, 428, 430, 499])
 def test_only_a_429_earns_a_quote_re_send(lake_root, status):
     # Each status is scripted twice, so a re-send would land on a second refusal and show.
     refused = VendorResponse(status=status, body={})
