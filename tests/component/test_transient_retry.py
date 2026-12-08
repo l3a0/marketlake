@@ -495,10 +495,11 @@ def test_a_quote_batch_that_fails_twice_gaps_under_the_retrys_class(lake_root, c
     ]
 
 
-@pytest.mark.parametrize("cap", [1, 20])
-def test_a_quote_batch_answered_429_is_sent_once(lake_root, cap):
+def test_at_a_cap_of_one_a_quote_batch_answered_429_is_sent_once(lake_root):
+    # A 429 earns no transient retry. Above a cap of 1 it is re-sent after the volley
+    # instead, which ``test_rate_limit_resend`` covers (marketlake #1067).
     vendor = _ScriptedVendor({"quotes": [VendorResponse(status=429, body={})]})
-    _run(vendor, lake_root, ManualClock(start=START), guards=_cap(cap))
+    _run(vendor, lake_root, ManualClock(start=START), guards=_cap(1))
 
     assert vendor.quote_calls == 1
     assert len(_quote_lines(lake_root)) == 1

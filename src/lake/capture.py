@@ -316,7 +316,8 @@ def _transient(response: VendorResponse | None, error: Exception | None) -> bool
     ``TooBigBody`` 502, which is a size signal and splits instead. Nothing else is sent
     again from inside the task. A 429 is a rate-limit rejection, and a retry inside the same
     volley only adds to it, so a chain window's 429 is sent again later, after the volley,
-    by ``_fetch_concurrently``'s rule 6 (marketlake #533). A 401 or 403 is auth death, and a
+    by ``_fetch_concurrently``'s rule 6 (marketlake #533), and so is the quote batch's
+    (marketlake #1067). A 401 or 403 is auth death, and a
     body that is the wrong shape or too big comes back the same way the second time.
     """
     if error is not None:
@@ -1481,9 +1482,10 @@ class _QuoteFetch:
     always later. ``None`` means no attempt was sent, or none is left in flight when the
     bound cut the batch, and then ``fetch_ts`` stands in.
 
-    ``earlier`` is the record of an attempt that failed transiently before the one this
-    result is from (marketlake #558), so its timing line is written beside the last
-    attempt's. ``fetch_ts`` and ``fetch_end_ts`` span every attempt, the way a chain's pair
+    ``earlier`` is the record of each attempt before the one this result is from, so its
+    timing line is written beside the last attempt's: one that failed transiently
+    (marketlake #558), or one Schwab refused with a 429 before a re-send after the volley
+    (marketlake #1067). ``fetch_ts`` and ``fetch_end_ts`` span every attempt, the way a chain's pair
     spans its whole windowed fetch.
     """
 
@@ -1493,6 +1495,42 @@ class _QuoteFetch:
     fetch_end_ts: datetime
     request_start: datetime | None = None
     earlier: tuple[RequestRecord, ...] = ()
+
+
+# The key a quote batch's re-send after a 429 is filed under in a ``_Deadline``, so a cut at
+# the bound tells the re-send's request from the first attempt's (marketlake #1067).
+_QUOTES_RESEND_UNIT = object()
+
+
+@dataclass(frozen=True)
+class _QuoteResend:
+    """A quote batch Schwab refused with a 429, to be sent once more (marketlake #1067).
+
+    ``due`` is the earliest instant it may leave, its 429 answer plus the pause. ``first`` is
+    the refused batch as it would be handed over without a re-send, which is what is handed
+    over when the re-send sends nothing.
+    """
+
+    due: datetime
+    first: _QuoteFetch
+
+
+def _refused_quote_line(symbols: Sequence[str], first: _QuoteFetch) -> RequestRecord:
+    """The timing line of a quote batch's first attempt that Schwab refused with a 429.
+
+    It is the line ``_note_quotes`` writes for a batch's last attempt, so a re-sent batch's
+    refusal reads the same as one that was not re-sent.
+    """
+    assert first.response is not None  # only a refused reply earns a re-send
+    return request_record(
+        QUOTES,
+        ticker=None,
+        symbols=symbols,
+        start=first.request_start if first.request_start is not None else first.fetch_ts,
+        end=first.fetch_end_ts,
+        response=first.response,
+        error_class=f"http_{first.response.status}",
+    )
 
 
 @dataclass(frozen=True)
@@ -1595,6 +1633,18 @@ def _fetch_concurrently(
        this thread's to send because a pool thread never sleeps on the clock, by rule 3, and a
        re-send sent at once from the task would land inside the volley that refused it.
 
+       The quote batch follows the same rule (marketlake #1067). It is one request for every
+       quoted ticker, so its 429 loses every quoted ticker's minute. A batch whose first
+       attempt drew the 429, ``_QuoteSend.rate_limited``, is queued beside the chain ranges
+       by its 429's answer plus the pause, and sent once more through ``_send_quotes`` under
+       a ``_Deadline`` key of its own, with no transient retry. It is handed over once the
+       re-send is done, with the refused attempt's line ahead of the re-send's, and its rows
+       span both attempts. It is handed over exactly once whatever the bound does. A
+       re-send the bound refuses, or one still queued or waiting in the pool at the cut,
+       leaves the batch under ``http_429``, and so does a first attempt whose 429 is only
+       collected after the cut. One still running at the cut gaps the batch under
+       ``request_abandoned``, beside the 429's line.
+
     Below the cap some tasks wait in the pool's queue, so a unit's ``fetch_ts`` is when its
     first request was submitted, which can precede when it was sent. At the default cap of 20
     a cycle of more than 20 tasks queues its last few, as the 21 of every session from
@@ -1621,8 +1671,10 @@ def _fetch_concurrently(
     # The re-sends of rule 6. ``queued`` holds the ranges waiting to leave, earliest due
     # first. ``resend_of`` names what a submitted re-send's future is for, and ``resent``
     # collects each window's finished re-sends by its plan index.
-    queued: list[_Resend] = []
+    queued: list[_Resend | _QuoteResend] = []
     resend_of: dict[Future, _Resend] = {}
+    # The quote batch's re-send, once submitted, and the refused batch it stands for.
+    quote_resend: tuple[Future, _QuoteResend] | None = None
     resent: dict[tuple[str, int], list[tuple[_Resend, _WindowOutcome]]] = {}
     finished_at: dict[str, datetime] = {}
     last_submit: datetime | None = None
@@ -1658,16 +1710,31 @@ def _fetch_concurrently(
                 sent = _QuoteSend(None, result.error, result.started_at)
             else:
                 sent = result.value
-            hand_over_quotes(
-                _QuoteFetch(
-                    sent.response,
-                    sent.error,
-                    started[_QUOTES_UNIT],
-                    result.finished_at,
-                    sent.start,
-                    sent.earlier,
-                )
+            fetched = _QuoteFetch(
+                sent.response,
+                sent.error,
+                started[_QUOTES_UNIT],
+                result.finished_at,
+                sent.start,
+                sent.earlier,
             )
+            if quote_resend is not None and future is quote_resend[0]:
+                first = quote_resend[1].first
+                if sent.start is None:
+                    # The bound refused the re-send, so nothing went out and the 429 stands.
+                    hand_over_quotes(first)
+                else:
+                    hand_over_quotes(
+                        replace(
+                            fetched,
+                            earlier=(_refused_quote_line(symbols, first), *sent.earlier),
+                        )
+                    )
+            elif sent.rate_limited():
+                queued.append(_QuoteResend(result.finished_at + pause, fetched))
+                queued.sort(key=lambda resend: resend.due)
+            else:
+                hand_over_quotes(fetched)
             return
         resend = resend_of.get(future)
         result: _TaskResult | None = None
@@ -1724,7 +1791,23 @@ def _fetch_concurrently(
             unit_of[future] = unit
             return future
 
-        def submit_resend(resend: _Resend) -> Future:
+        def submit_resend(resend: _Resend | _QuoteResend) -> Future:
+            nonlocal quote_resend
+            if isinstance(resend, _QuoteResend):
+                future = submit(
+                    _QUOTES_UNIT,
+                    partial(
+                        _send_quotes,
+                        vendor,
+                        tuple(symbols),
+                        bound,
+                        unit=_QUOTES_RESEND_UNIT,
+                        retry=False,
+                    ),
+                    paced=False,
+                )
+                quote_resend = (future, resend)
+                return future
             from_date, to_date = resend.span
             future = submit(
                 resend.ticker,
@@ -1818,6 +1901,35 @@ def _fetch_concurrently(
                     tuple(call.at_the_bound(at) for call in sent if call is not running),
                 )
             )
+        # A quote batch refused with a 429 is handed over once whatever the bound did to its
+        # re-send. One never sent, still queued or still waiting in the pool, leaves the 429.
+        # One still running gaps the batch under the abandon class, beside the 429's line.
+        for resend in queued:
+            if isinstance(resend, _QuoteResend):
+                hand_over_quotes(resend.first)
+        if quote_resend is not None and quote_resend[0] in pending:
+            future, resend = quote_resend
+            sent = calls.get(_QUOTES_RESEND_UNIT, ())
+            if not sent:
+                hand_over_quotes(resend.first)
+            else:
+                running = sent[-1] if sent[-1].record is None else None
+                hand_over_quotes(
+                    _QuoteFetch(
+                        None,
+                        RequestAbandoned(
+                            "the quote request's re-send was not done by the cycle's bound",
+                            sent=running is not None,
+                        ),
+                        started[_QUOTES_UNIT],
+                        at,
+                        running.start if running is not None else None,
+                        (
+                            _refused_quote_line(symbols, resend.first),
+                            *(call.at_the_bound(at) for call in sent if call is not running),
+                        ),
+                    )
+                )
         for future, resend in resend_of.items():
             if future in pending:
                 # A re-send still running at the bound fails its range alone, under the
@@ -1875,8 +1987,28 @@ class _QuoteSend:
     start: datetime | None
     earlier: tuple[RequestRecord, ...] = ()
 
+    def rate_limited(self) -> bool:
+        """Whether Schwab refused the first attempt with a 429, which earns a re-send.
 
-def _send_quotes(vendor: Vendor, symbols: tuple[str, ...], deadline: _Deadline) -> _QuoteSend:
+        A batch whose transient retry drew the 429 has already sent twice, and #558's rule
+        that a retry is never itself retried keeps it there (marketlake #1067).
+        """
+        return (
+            not self.earlier
+            and self.error is None
+            and self.response is not None
+            and self.response.status == 429
+        )
+
+
+def _send_quotes(
+    vendor: Vendor,
+    symbols: tuple[str, ...],
+    deadline: _Deadline,
+    *,
+    unit: object = _QUOTES_UNIT,
+    retry: bool = True,
+) -> _QuoteSend:
     """Send the batched quote request, unless the bound has already passed, and never raise.
 
     Refused, it answers ``RequestAbandoned`` with ``sent`` false, which the caller turns into
@@ -1888,8 +2020,12 @@ def _send_quotes(vendor: Vendor, symbols: tuple[str, ...], deadline: _Deadline) 
     a retry the bound cuts still leaves the first attempt its own line. A retry the bound
     refuses leaves the first attempt's reply or failure as the result. What the last
     attempt returned decides the batch, and a retry is never itself retried.
+
+    ``unit`` is the key the attempts are filed under in ``deadline``. A re-send after a 429,
+    rule 6 of ``_fetch_concurrently``, passes a key of its own and ``retry`` false, since
+    it is itself a second attempt (marketlake #1067).
     """
-    call = deadline.send(_QUOTES_UNIT, QUOTES, ticker=None, symbols=symbols)
+    call = deadline.send(unit, QUOTES, ticker=None, symbols=symbols)
     if call is None:
         abandoned = RequestAbandoned(
             "the cycle's bound passed before the quote request", sent=False
@@ -1902,7 +2038,7 @@ def _send_quotes(vendor: Vendor, symbols: tuple[str, ...], deadline: _Deadline) 
             response = vendor.get_quotes(symbols)
         except Exception as exc:
             error = exc
-        if earlier or not _transient(response, error):
+        if earlier or not retry or not _transient(response, error):
             return _QuoteSend(response, error, call.start, earlier)
         first = request_record(
             QUOTES,
@@ -1914,10 +2050,10 @@ def _send_quotes(vendor: Vendor, symbols: tuple[str, ...], deadline: _Deadline) 
             error_class=_error_class(error) if response is None else f"http_{response.status}",
         )
         deadline.done(call, first)
-        retry = deadline.send(_QUOTES_UNIT, QUOTES, ticker=None, symbols=symbols)
-        if retry is None:
+        again = deadline.send(unit, QUOTES, ticker=None, symbols=symbols)
+        if again is None:
             return _QuoteSend(response, error, call.start)
-        call, earlier = retry, (first,)
+        call, earlier = again, (first,)
 
 
 @dataclass(frozen=True)

@@ -642,8 +642,10 @@ class GuardConstants:
     # ``request_abandoned``, every minute.
     capture_stagger_ms: int = 50
     # How long, in milliseconds, a chain window Schwab refused with a 429 waits after that answer
-    # before it is sent once more, in the same cycle (marketlake #533). The re-send leaves only
-    # after the whole volley has, and the stagger above spaces re-sends from each other. The
+    # before it is sent once more, in the same cycle (marketlake #533). The quote batch shares it
+    # (marketlake #1067), because Schwab's limit is the app's, so a quote request and a chain
+    # request are refused by the same limiter, and no evidence separates the two. The re-send leaves
+    # only after the whole volley has, and the stagger above spaces re-sends from each other. The
     # evidence for it is exploratory, and it comes from first-round requests, since nothing was
     # re-sent before this. From 2026-12-01 to 2026-12-04 the chain requests late in the volley, the
     # 13th onward, were refused 1.5% of the time where no 429 had yet answered in that minute, and

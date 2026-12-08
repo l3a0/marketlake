@@ -18,6 +18,9 @@ since the previous submission. These tests cover:
 4. A refused split half re-sent alone, beside the half that landed, a re-send that splits,
    whose halves get no transient retry, and two re-sends of one window cut at the bound.
 5. A cap of 1, which sends nothing more.
+6. A quote batch refused with a 429, re-sent by the same rule above a cap of 1, marketlake
+   #1067: what it records, when it leaves, what the bound leaves it, a 429 collected only
+   after the cut, and a cap of 1.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from tests.component.test_capture_bound import (
     BOUND,
     TOO_BIG,
     _expirations,
+    _LateWakeClock,
     _lines,
     _markers,
     _rows,
@@ -46,10 +50,18 @@ from tests.component.test_capture_bound import (
 )
 from tests.component.test_capture_bound import holding as _holding
 from tests.component.test_capture_concurrency import _chain_body, _d
-from tests.component.test_transient_retry import HOLD, START, _Late, _ScriptedVendor, _window_lines
+from tests.component.test_transient_retry import (
+    HOLD,
+    START,
+    _Late,
+    _quote_lines,
+    _ScriptedVendor,
+    _window_lines,
+)
 from tests.support.clock import ManualClock
 
 CHAINS = journal.CHAINS_SURFACE
+QUOTES = journal.QUOTES_SURFACE
 DATA = journal.ROW_KIND_DATA
 GAP = journal.ROW_KIND_GAP
 
@@ -453,3 +465,217 @@ def test_at_a_cap_of_one_a_refused_window_is_not_sent_again(lake_root):
     assert vendor.calls[("SPY", _d(0))] == 1
     rows = _rows(result, CHAINS, "SPY")
     assert _markers(rows) == [(_d(0).isoformat(), _d(9).isoformat(), "http_429")]
+
+
+# -- 6. a quote batch ---------------------------------------------------------------------
+#
+# The quote batch is one request for every quoted ticker, so a 429 on it loses every quoted
+# ticker's minute (marketlake #1067). Above a cap of 1 it is re-sent by the same rule as a
+# chain window: once, after the volley, the pause after its 429 answered.
+
+
+class _RefusedOnRelease(_Late):
+    """A quote answer that waits for the test's release, then answers 429."""
+
+    def __init__(self) -> None:
+        self.release = None
+
+    def __call__(self):
+        assert self.release.wait(30), "the test never released the quote request"
+        return REFUSED
+
+
+def _quote_calls(lake_root) -> list[tuple]:
+    """Each quote request line, as ``(status, error_class)``, in the order written."""
+    return [(line["status"], line["error_class"]) for line in _quote_lines(lake_root)]
+
+
+def _quotes(result, status: str, error_class: str | None) -> None:
+    for ticker in ("SPY", "QQQ"):
+        quote = result.segment(QUOTES, ticker)
+        assert (quote.row_kind, quote.error_class) == (status, error_class)
+
+
+def test_a_refused_quote_batch_lands_on_its_re_send(lake_root):
+    vendor = _ScriptedVendor({"quotes": [REFUSED]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 2
+    _quotes(result, DATA, None)
+    assert _quote_calls(lake_root) == [(429, "http_429"), (200, None)]
+    assert {tuple(line["symbols"]) for line in _quote_lines(lake_root)} == {("SPY", "QQQ")}
+
+
+def test_a_quote_re_send_refused_again_gaps_under_429_and_is_not_sent_a_third_time(lake_root):
+    vendor = _ScriptedVendor({"quotes": [REFUSED, REFUSED, REFUSED]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 2
+    _quotes(result, GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429"), (429, "http_429")]
+
+
+def test_a_quote_re_send_answered_5xx_gets_no_transient_retry(lake_root):
+    vendor = _ScriptedVendor({"quotes": [REFUSED, VendorResponse(status=503, body={})]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 2
+    _quotes(result, GAP, "http_503")
+    assert _quote_calls(lake_root) == [(429, "http_429"), (503, "http_503")]
+
+
+def test_a_quote_batch_whose_transient_retry_drew_the_429_is_not_re_sent(lake_root):
+    vendor = _ScriptedVendor({"quotes": [VendorResponse(status=503, body={}), REFUSED]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 2
+    _quotes(result, GAP, "http_429")
+    assert _quote_calls(lake_root) == [(503, "http_503"), (429, "http_429")]
+
+
+@pytest.mark.parametrize("pause_ms", [1000, 2500])
+def test_a_quote_re_send_waits_the_pause_after_its_429_answered(lake_root, pause_ms):
+    # The 429 takes 0.4s to answer, so a pause measured from the send would show. With no
+    # stagger the volley leaves at once, so only the pause holds the re-send back.
+    clock = ManualClock(start=START)
+    vendor = _ScriptedVendor({"quotes": [_Late(clock, REFUSED, by=0.4)]})
+    _run(
+        vendor,
+        lake_root,
+        clock,
+        guards=_guards(capture_stagger_ms=0, capture_rate_limit_retry_pause_ms=pause_ms),
+    )
+
+    refused, resent = _quote_lines(lake_root)
+    sent = datetime.fromisoformat(refused["request_start_ts"])
+    answered = datetime.fromisoformat(refused["request_end_ts"])
+    again = datetime.fromisoformat(resent["request_start_ts"])
+    assert answered - sent == timedelta(milliseconds=400)
+    assert again - answered == timedelta(milliseconds=pause_ms)
+
+
+def test_a_quote_re_send_leaves_a_stagger_after_the_volley(lake_root):
+    # The batch leaves first in the volley and is refused at once. With no pause, only the
+    # volley and the stagger hold its re-send back, so it leaves a stagger after the last
+    # chain window does.
+    vendor = _ScriptedVendor({"quotes": [REFUSED]})
+    _run(
+        vendor,
+        lake_root,
+        ManualClock(start=START),
+        guards=_guards(capture_stagger_ms=300, capture_rate_limit_retry_pause_ms=0),
+    )
+
+    refused, resent = (
+        datetime.fromisoformat(line["request_start_ts"]) for line in _quote_lines(lake_root)
+    )
+    chain_starts = [
+        datetime.fromisoformat(line["request_start_ts"])
+        for line in _lines(lake_root)
+        if line["surface"] == CHAINS
+    ]
+    assert len(chain_starts) == 6
+    assert refused < min(chain_starts)
+    assert resent - max(chain_starts) == timedelta(milliseconds=300)
+
+
+def test_a_re_sent_quote_batch_s_rows_span_both_attempts(lake_root):
+    # The batch's ``fetch_ts`` stays its first submission, and its ``fetch_end_ts`` runs to
+    # the re-send's answer, which takes 0.7s.
+    clock = ManualClock(start=START)
+    vendor = _ScriptedVendor({"quotes": [REFUSED, _Late(clock, None, by=0.7)]})
+    result = _run(vendor, lake_root, clock, guards=_guards(capture_stagger_ms=0))
+
+    refused, resent = _quote_lines(lake_root)
+    assert datetime.fromisoformat(resent["request_end_ts"]) - datetime.fromisoformat(
+        resent["request_start_ts"]
+    ) == timedelta(milliseconds=700)
+    for ticker in ("SPY", "QQQ"):
+        rows = _rows(result, QUOTES, ticker)
+        assert {(r["fetch_ts"], r["fetch_end_ts"]) for r in rows} == {
+            (refused["request_start_ts"], resent["request_end_ts"])
+        }
+
+
+def test_a_quote_re_send_the_bound_refuses_leaves_the_batch_under_its_429(lake_root):
+    # The 429 answers half a second before the bound, so the re-send falls due past it.
+    clock = ManualClock(start=START)
+    late = _Late(clock, REFUSED, to=_utc(BOUND) - timedelta(milliseconds=500))
+    vendor = _ScriptedVendor({"quotes": [late]})
+    result = _run(vendor, lake_root, clock, guards=_guards())
+
+    assert vendor.quote_calls == 1
+    _quotes(result, GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429")]
+
+
+def test_a_quote_re_send_held_past_the_bound_gaps_the_batch_and_is_handed_over(lake_root, holding):
+    vendor = holding(_ScriptedVendor({"quotes": [REFUSED, HOLD]}))
+    abandoned: list[Future] = []
+    result = _run(
+        vendor,
+        lake_root,
+        ManualClock(start=START),
+        guards=_guards(),
+        on_abandoned=abandoned.extend,
+    )
+
+    assert vendor.holding.is_set()
+    _quotes(result, GAP, ABANDONED)
+    refused, resent = _quote_lines(lake_root)
+    assert (refused["status"], refused["error_class"]) == (429, "http_429")
+    assert (resent["status"], resent["error_class"]) == (None, ABANDONED)
+    assert resent["request_end_ts"] == _utc(BOUND).isoformat()
+    # The rows end at the bound, when the re-send was given up on.
+    rows = _rows(result, QUOTES, "SPY")
+    assert {r["fetch_end_ts"] for r in rows} == {_utc(BOUND).isoformat()}
+
+    # The re-send is the one task still running, so it is the one handed over.
+    assert len(abandoned) == 1
+    count = len(_lines(lake_root))
+    vendor.release.set()
+    assert futures_wait(abandoned, timeout=10).not_done == set()
+    assert len(_lines(lake_root)) == count
+
+
+def test_a_quote_re_send_still_waiting_in_the_pool_at_the_bound_leaves_its_429(lake_root, holding):
+    # At a cap of 2 the batch is refused at once, and two chain windows then hold both pool
+    # threads, so the re-send is still waiting in the pool's queue when the bound passes. It
+    # sent nothing, so the batch keeps the 429 that lost it.
+    vendor = holding(
+        _ScriptedVendor({"quotes": [REFUSED], ("SPY", _d(0)): [HOLD], ("SPY", _d(10)): [HOLD]})
+    )
+    result = _run(
+        vendor, lake_root, ManualClock(start=START), roster=_spy_only(), guards=_guards(cap=2)
+    )
+
+    assert vendor.holding.is_set()
+    assert vendor.quote_calls == 1
+    quote = result.segment(QUOTES, "SPY")
+    assert (quote.row_kind, quote.error_class) == (GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429")]
+
+
+def test_a_quote_429_collected_after_the_cut_is_still_handed_over(lake_root, holding):
+    # The batch is still running when the wait gives up at the bound, and answers 429 by the
+    # time the fetch is cut. Its re-send can never leave, so the batch gaps under the 429
+    # rather than writing no quote rows at all.
+    answer = _RefusedOnRelease()
+    vendor = holding(_ScriptedVendor({"quotes": [answer]}))
+    answer.release = vendor.release
+    clock = _LateWakeClock(START, vendor.release)
+    result = _run(vendor, lake_root, clock, guards=_guards())
+
+    assert clock.now() == _utc(BOUND)
+    assert vendor.quote_calls == 1
+    _quotes(result, GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429")]
+
+
+def test_at_a_cap_of_one_a_refused_quote_batch_is_not_sent_again(lake_root):
+    vendor = _ScriptedVendor({"quotes": [REFUSED]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards(cap=1))
+
+    assert vendor.quote_calls == 1
+    _quotes(result, GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429")]
