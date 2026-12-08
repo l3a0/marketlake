@@ -40,7 +40,8 @@ rest of the cycle went. It carries the cycle's ``snap_ts`` and six instants.
 
 1. ``cycle_start_ts`` is when the cycle started, the instant its segment stamp uses.
 2. ``fetch_end_ts`` is the latest ``fetch_end_ts`` among the units the cycle planned, a
-   chain or the quote batch. A unit's spans its retry. On the concurrent path a unit the
+   chain or the quote batch. A unit's spans its retry and any re-send after a 429. On the
+   concurrent path a unit the
    bound cut ends at the bound. Null when the cycle planned nothing.
 3. ``segments_durable_ts`` is when the last unit had landed and the cycle had tried a gap
    row for each segment whose write failed (marketlake #769). Earlier units land inside

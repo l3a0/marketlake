@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from lake import journal
+from lake import capture, journal
 from lake.config import GuardConstants
 from lake.vendor import VendorResponse
 from tests.component.test_capture_bound import (
@@ -607,6 +607,12 @@ def test_a_quote_re_send_the_bound_refuses_leaves_the_batch_under_its_429(lake_r
     assert vendor.quote_calls == 1
     _quotes(result, GAP, "http_429")
     assert _quote_calls(lake_root) == [(429, "http_429")]
+    # The batch ends at its 429's answer, where its one line ends, not at the bound.
+    (refused,) = _quote_lines(lake_root)
+    assert refused["request_end_ts"] == (_utc(BOUND) - timedelta(milliseconds=500)).isoformat()
+    for ticker in ("SPY", "QQQ"):
+        rows = _rows(result, QUOTES, ticker)
+        assert {r["fetch_end_ts"] for r in rows} == {refused["request_end_ts"]}
 
 
 def test_a_quote_re_send_held_past_the_bound_gaps_the_batch_and_is_handed_over(lake_root, holding):
@@ -654,6 +660,11 @@ def test_a_quote_re_send_still_waiting_in_the_pool_at_the_bound_leaves_its_429(l
     quote = result.segment(QUOTES, "SPY")
     assert (quote.row_kind, quote.error_class) == (GAP, "http_429")
     assert _quote_calls(lake_root) == [(429, "http_429")]
+    # The batch ends at its 429's answer, not at the bound a chain handed over here ends at.
+    (refused,) = _quote_lines(lake_root)
+    assert refused["request_end_ts"] != _utc(BOUND).isoformat()
+    rows = _rows(result, QUOTES, "SPY")
+    assert {r["fetch_end_ts"] for r in rows} == {refused["request_end_ts"]}
 
 
 def test_a_quote_429_collected_after_the_cut_is_still_handed_over(lake_root, holding):
@@ -708,6 +719,28 @@ def test_a_quote_re_send_refused_inside_its_task_leaves_the_429(lake_root, holdi
     quote = result.segment(QUOTES, "SPY")
     assert (quote.row_kind, quote.error_class) == (GAP, "http_429")
     assert _quote_calls(lake_root) == [(429, "http_429")]
+
+
+def test_a_fetch_with_no_bound_re_sends_a_refused_quote_batch_and_hands_it_over_once(
+    lake_root, monkeypatch
+):
+    # A cycle run with no slot has no bound, so the re-send waits on the pause alone and
+    # nothing cuts the fetch. The batch still lands on its re-send and is planned once.
+    vendor = _ScriptedVendor({"quotes": [REFUSED]})
+    handed: list[object] = []
+    real = capture._CaptureCycle._plan_quote_fetch
+
+    def counted(self, fetched):
+        handed.append(fetched)
+        return real(self, fetched)
+
+    monkeypatch.setattr(capture._CaptureCycle, "_plan_quote_fetch", counted)
+    result = _run(vendor, lake_root, ManualClock(start=START), slot=None, guards=_guards())
+
+    assert vendor.quote_calls == 2
+    assert len(handed) == 1
+    _quotes(result, DATA, None)
+    assert _quote_calls(lake_root) == [(429, "http_429"), (200, None)]
 
 
 def test_at_a_cap_of_one_a_refused_quote_batch_is_not_sent_again(lake_root):

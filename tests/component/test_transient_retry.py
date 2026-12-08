@@ -7,8 +7,9 @@ because nothing sent it again. These tests cover what the retry must do:
 1. Which failures are sent again. The httpx timeout, network and remote-protocol errors,
    read through a wrapper's cause, and a 5xx that is not the ``TooBigBody`` 502. Nothing
    else, so an auth failure, a body of the wrong shape and a builtin ``TimeoutError`` are
-   each sent once. A chain window's 429 is sent once at a cap of 1, and above it once more
-   after the volley, which ``test_rate_limit_resend.py`` covers (marketlake #533).
+   each sent once. A chain window's or the quote batch's 429 is sent once at a cap of 1, and
+   above it once more after the volley, which ``test_rate_limit_resend.py`` covers
+   (marketlake #533, #1067).
 2. What a retried window records. A retry that succeeds lands the window whole, both
    attempts fail under the retry's class, and the retry's reply takes every branch a first
    reply takes.
