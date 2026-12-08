@@ -612,8 +612,9 @@ class GuardConstants:
     # chain-plan window per options ticker plus one batched quotes request, 19 at two tickers
     # against the nine-window plan the machine ran on 2026-09-24, and 21 against the ten-window plan
     # of every session from 2026-11-10 to 2026-12-04. A window refused with a 429 adds one more
-    # (marketlake #533), and so does a quote batch refused with one (marketlake #1067). Fetched one at a time, a cycle costs the sum of them, and on that afternoon
-    # three cycles overran and lost four minutes.
+    # (marketlake #533), and so does a quote batch refused with one (marketlake #1067). Fetched one
+    # at a time, a cycle costs the sum of them, and on that afternoon three cycles overran and lost
+    # four minutes.
     #
     # The cap is how many requests are in flight at once. It is not the 120-a-minute ceiling, which
     # limits requests per rolling minute and which firing them together does not change. At 20 the
