@@ -672,6 +672,44 @@ def test_a_quote_429_collected_after_the_cut_is_still_handed_over(lake_root, hol
     assert _quote_calls(lake_root) == [(429, "http_429")]
 
 
+class _ReleaseAtTheBound(ManualClock):
+    """A manual clock whose wait for the bound releases every held call and lets it finish.
+
+    It stands for held requests that finish a moment after the bound, so every task, the
+    quote re-send queued behind them included, is done by the time the fetch is cut. A wait
+    that gives up at any earlier instant, such as a re-send's due time, releases nothing.
+    """
+
+    def __init__(self, start: datetime, release, bound: datetime) -> None:
+        super().__init__(start)
+        self._release, self._bound = release, bound
+
+    def wait(self, futures, until):
+        done = super().wait(futures, until)
+        if not done and until == self._bound:
+            self._release.set()
+            futures_wait(futures, timeout=10)
+        return done
+
+
+def test_a_quote_re_send_refused_inside_its_task_leaves_the_429(lake_root, holding):
+    # At a cap of 2 two chain windows hold both pool threads, so the re-send waits in the
+    # pool's queue. At the bound the held windows are released, and the re-send then runs
+    # past the bound, where its check before the vendor call refuses it. It sent nothing,
+    # so the batch keeps the 429 that lost it rather than the abandon class.
+    vendor = holding(
+        _ScriptedVendor({"quotes": [REFUSED], ("SPY", _d(0)): [HOLD], ("SPY", _d(10)): [HOLD]})
+    )
+    clock = _ReleaseAtTheBound(START, vendor.release, _utc(BOUND))
+    result = _run(vendor, lake_root, clock, roster=_spy_only(), guards=_guards(cap=2))
+
+    assert clock.now() == _utc(BOUND)
+    assert vendor.quote_calls == 1
+    quote = result.segment(QUOTES, "SPY")
+    assert (quote.row_kind, quote.error_class) == (GAP, "http_429")
+    assert _quote_calls(lake_root) == [(429, "http_429")]
+
+
 def test_at_a_cap_of_one_a_refused_quote_batch_is_not_sent_again(lake_root):
     vendor = _ScriptedVendor({"quotes": [REFUSED]})
     result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards(cap=1))
