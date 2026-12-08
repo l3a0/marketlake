@@ -25,6 +25,7 @@ since the previous submission. These tests cover:
 
 from __future__ import annotations
 
+import threading
 from concurrent.futures import Future
 from concurrent.futures import wait as futures_wait
 from datetime import datetime, timedelta
@@ -533,6 +534,59 @@ def test_a_quote_batch_whose_transient_retry_drew_the_429_is_not_re_sent(lake_ro
     assert _quote_calls(lake_root) == [(503, "http_503"), (429, "http_429")]
 
 
+@pytest.mark.parametrize("status", [401, 403, 428, 430, 499])
+def test_only_a_429_earns_a_quote_re_send(lake_root, status):
+    # Each status is scripted twice, so a re-send would land on a second refusal and show.
+    refused = VendorResponse(status=status, body={})
+    vendor = _ScriptedVendor({"quotes": [refused, refused]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 1
+    _quotes(result, GAP, f"http_{status}")
+    assert _quote_calls(lake_root) == [(status, f"http_{status}")]
+
+
+class _AnswerInTurn(_Late):
+    """A 429 that waits for ``after`` to answer, moves the clock by ``by``, then signals ``done``.
+
+    Two requests in one volley run on two pool threads, and each moves the shared manual
+    clock, so their order would race. Chaining them fixes which answers first.
+    """
+
+    def __init__(self, clock: ManualClock, by: float, after=None) -> None:
+        self.clock, self.by, self.after = clock, by, after
+        self.done = threading.Event()
+
+    def __call__(self):
+        if self.after is not None:
+            assert self.after.done.wait(10), "the earlier answer never came"
+        self.clock.advance(self.by)
+        self.done.set()
+        return REFUSED
+
+
+def test_a_quote_re_send_and_a_chain_re_send_each_wait_their_own_pause(lake_root):
+    # A chain window's 429 answers first, and the quote batch's half a second later. With no
+    # stagger, each re-send leaves exactly the pause after its own 429, so neither waits
+    # behind the other in the shared queue, and both land.
+    clock = ManualClock(start=START)
+    window = _AnswerInTurn(clock, 0.2)
+    quote = _AnswerInTurn(clock, 0.5, after=window)
+    vendor = _ScriptedVendor({("SPY", _d(0)): [window], "quotes": [quote]})
+    result = _run(vendor, lake_root, clock, guards=_guards(capture_stagger_ms=0))
+
+    pause = timedelta(milliseconds=1000)
+    (window_answered, _) = _ends(lake_root, "SPY", _d(0).isoformat())
+    (_, window_resent) = _starts(lake_root, "SPY", _d(0).isoformat())
+    refused, resent = _quote_lines(lake_root)
+    quote_answered = datetime.fromisoformat(refused["request_end_ts"])
+    assert quote_answered - window_answered == timedelta(milliseconds=500)
+    assert window_resent - window_answered == pause
+    assert datetime.fromisoformat(resent["request_start_ts"]) - quote_answered == pause
+    _quotes(result, DATA, None)
+    assert _markers(_rows(result, CHAINS, "SPY")) == []
+
+
 @pytest.mark.parametrize("pause_ms", [1000, 2500])
 def test_a_quote_re_send_waits_the_pause_after_its_429_answered(lake_root, pause_ms):
     # The 429 takes 0.4s to answer, so a pause measured from the send would show. With no
@@ -597,8 +651,9 @@ def test_a_re_sent_quote_batch_s_rows_span_both_attempts(lake_root):
         }
 
 
-def test_a_quote_re_send_the_bound_refuses_leaves_the_batch_under_its_429(lake_root):
-    # The 429 answers half a second before the bound, so the re-send falls due past it.
+def test_a_quote_re_send_due_past_the_bound_stays_queued_and_leaves_its_429(lake_root):
+    # The 429 answers half a second before the bound, so the re-send falls due past it and
+    # never leaves the queue.
     clock = ManualClock(start=START)
     late = _Late(clock, REFUSED, to=_utc(BOUND) - timedelta(milliseconds=500))
     vendor = _ScriptedVendor({"quotes": [late]})

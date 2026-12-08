@@ -498,7 +498,8 @@ def test_a_quote_batch_that_fails_twice_gaps_under_the_retrys_class(lake_root, c
 
 def test_at_a_cap_of_one_a_quote_batch_answered_429_is_sent_once(lake_root):
     # A 429 earns no transient retry. Above a cap of 1 it is re-sent after the volley
-    # instead, which ``test_rate_limit_resend`` covers (marketlake #1067).
+    # instead (marketlake #1067). ``test_at_a_cap_of_one_a_refused_quote_batch_is_not_sent_again``
+    # in ``test_rate_limit_resend`` runs the same input and checks the gap's class too.
     vendor = _ScriptedVendor({"quotes": [VendorResponse(status=429, body={})]})
     _run(vendor, lake_root, ManualClock(start=START), guards=_cap(1))
 
