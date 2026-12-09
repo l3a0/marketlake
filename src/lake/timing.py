@@ -1,12 +1,13 @@
 """The timing file: a line per vendor request and per cycle, so a slow minute can be taken apart.
 
-A capture cycle makes one request per chain window and one for the batched quotes, plus
-one for each half of a split window and a second attempt at a transient failure
-(marketlake #558). The rows a cycle writes carry one ``fetch_ts`` and one ``fetch_end_ts``
-per ticker-minute, so a chain whose nine windows took 70 seconds cannot say whether one
-window was slow or all nine were, or whether the time went to Schwab or to the network.
-On 2026-09-24 three cycles ran past their minute and lost four slots, and nothing the lake
-held could say which. Marketlake #531 is that gap, and this file is where its evidence lands.
+A capture cycle makes one request per chain window and one for the batched quotes, plus one
+for each half of a split window, a second attempt at a transient failure (marketlake #558),
+and a second attempt at a chain range or a quote batch Schwab refused with a 429 (marketlake
+#533, #1067). The rows a cycle writes carry one ``fetch_ts`` and one ``fetch_end_ts`` per
+ticker-minute, so a chain whose nine windows took 70 seconds cannot say whether one window
+was slow or all nine were, or whether the time went to Schwab or to the network. On
+2026-09-24 three cycles ran past their minute and lost four slots, and nothing the lake held
+could say which. Marketlake #531 is that gap, and this file is where its evidence lands.
 
 Most lines name one request. A request line is one JSON object carrying the request's own
 coordinates, which are the keys that join it to the rows it produced: ``snap_ts``,
@@ -39,7 +40,8 @@ rest of the cycle went. It carries the cycle's ``snap_ts`` and six instants.
 
 1. ``cycle_start_ts`` is when the cycle started, the instant its segment stamp uses.
 2. ``fetch_end_ts`` is the latest ``fetch_end_ts`` among the units the cycle planned, a
-   chain or the quote batch. A unit's spans its retry. On the concurrent path a unit the
+   chain or the quote batch. A unit's spans its retry and any re-send after a 429. On the
+   concurrent path a unit the
    bound cut ends at the bound. Null when the cycle planned nothing.
 3. ``segments_durable_ts`` is when the last unit had landed and the cycle had tried a gap
    row for each segment whose write failed (marketlake #769). Earlier units land inside

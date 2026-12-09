@@ -7,8 +7,9 @@ because nothing sent it again. These tests cover what the retry must do:
 1. Which failures are sent again. The httpx timeout, network and remote-protocol errors,
    read through a wrapper's cause, and a 5xx that is not the ``TooBigBody`` 502. Nothing
    else, so an auth failure, a body of the wrong shape and a builtin ``TimeoutError`` are
-   each sent once. A chain window's 429 is sent once at a cap of 1, and above it once more
-   after the volley, which ``test_rate_limit_resend.py`` covers (marketlake #533).
+   each sent once. A chain window's or the quote batch's 429 is sent once at a cap of 1, and
+   above it once more after the volley, which ``test_rate_limit_resend.py`` covers
+   (marketlake #533, #1067).
 2. What a retried window records. A retry that succeeds lands the window whole, both
    attempts fail under the retry's class, and the retry's reply takes every branch a first
    reply takes.
@@ -495,10 +496,12 @@ def test_a_quote_batch_that_fails_twice_gaps_under_the_retrys_class(lake_root, c
     ]
 
 
-@pytest.mark.parametrize("cap", [1, 20])
-def test_a_quote_batch_answered_429_is_sent_once(lake_root, cap):
+def test_at_a_cap_of_one_a_quote_batch_answered_429_is_sent_once(lake_root):
+    # A 429 earns no transient retry. Above a cap of 1 it is re-sent after the volley
+    # instead (marketlake #1067). ``test_at_a_cap_of_one_a_refused_quote_batch_is_not_sent_again``
+    # in ``test_rate_limit_resend`` runs the same input and checks the gap's class too.
     vendor = _ScriptedVendor({"quotes": [VendorResponse(status=429, body={})]})
-    _run(vendor, lake_root, ManualClock(start=START), guards=_cap(cap))
+    _run(vendor, lake_root, ManualClock(start=START), guards=_cap(1))
 
     assert vendor.quote_calls == 1
     assert len(_quote_lines(lake_root)) == 1
