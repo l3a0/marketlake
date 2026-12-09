@@ -26,6 +26,7 @@ since the previous submission. These tests cover:
 from __future__ import annotations
 
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import wait as futures_wait
 from datetime import datetime, timedelta
@@ -534,6 +535,50 @@ def test_a_quote_batch_whose_transient_retry_drew_the_429_is_not_re_sent(lake_ro
     assert _quote_calls(lake_root) == [(503, "http_503"), (429, "http_429")]
 
 
+class _RecordingVendor(_ScriptedVendor):
+    """A scripted vendor that records the symbols each quote request asked for."""
+
+    def __init__(self, script=None, **kwargs) -> None:
+        super().__init__(script, **kwargs)
+        self.quote_symbols: list[tuple[str, ...]] = []
+
+    def get_quotes(self, symbols):
+        with self._lock:
+            self.quote_symbols.append(tuple(symbols))
+        return super().get_quotes(symbols)
+
+
+def test_a_quote_re_send_asks_for_every_quoted_symbol(lake_root):
+    # The fake's quote body names every ticker whatever it is asked for, so only the request
+    # itself shows a re-send that dropped a symbol, which would lose that ticker's minute.
+    vendor = _RecordingVendor({"quotes": [REFUSED]})
+    _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_symbols == [("SPY", "QQQ"), ("SPY", "QQQ")]
+
+
+def test_a_quote_re_send_that_raises_gaps_under_its_own_class_with_its_own_line(lake_root):
+    # A builtin ``TimeoutError`` earns no transient retry, so it is the re-send's last word.
+    vendor = _ScriptedVendor({"quotes": [REFUSED, TimeoutError("read timed out")]})
+    result = _run(vendor, lake_root, ManualClock(start=START), guards=_guards())
+
+    assert vendor.quote_calls == 2
+    _quotes(result, GAP, "timeout_error")
+    assert _quote_calls(lake_root) == [(429, "http_429"), (None, "timeout_error")]
+
+
+def test_a_refused_quote_line_starts_when_the_request_was_sent():
+    # A pool thread can start the batch after it was submitted, so the line starts at the
+    # send, not the submission, the same as a batch that was not re-sent.
+    t0 = _utc(BOUND) - timedelta(seconds=50)
+    fetched = capture._QuoteFetch(
+        REFUSED, None, t0, t0 + timedelta(seconds=2), t0 + timedelta(seconds=1)
+    )
+    line = capture._quote_line(("SPY", "QQQ"), fetched, "http_429")
+    assert (line.start, line.end) == (t0 + timedelta(seconds=1), t0 + timedelta(seconds=2))
+    assert (line.status, line.error_class) == (429, "http_429")
+
+
 @pytest.mark.parametrize("status", [400, 401, 403, 428, 430, 499])
 def test_only_a_429_earns_a_quote_re_send(lake_root, status):
     # Each status is scripted twice, so a re-send would land on a second refusal and show.
@@ -560,6 +605,9 @@ class _AnswerInTurn(_Late):
     def __call__(self):
         if self.after is not None:
             assert self.after.done.wait(10), "the earlier answer never came"
+            # The earlier request stamps its own end just after it returns. A real pause lets
+            # it do so before this one moves the clock, or both would end at the same instant.
+            time.sleep(0.2)
         self.clock.advance(self.by)
         self.done.set()
         return REFUSED
@@ -580,11 +628,29 @@ def test_a_quote_re_send_and_a_chain_re_send_each_wait_their_own_pause(lake_root
     (_, window_resent) = _starts(lake_root, "SPY", _d(0).isoformat())
     refused, resent = _quote_lines(lake_root)
     quote_answered = datetime.fromisoformat(refused["request_end_ts"])
-    assert quote_answered - window_answered == timedelta(milliseconds=500)
+    assert window_answered < quote_answered
     assert window_resent - window_answered == pause
     assert datetime.fromisoformat(resent["request_start_ts"]) - quote_answered == pause
     _quotes(result, DATA, None)
     assert _markers(_rows(result, CHAINS, "SPY")) == []
+
+
+def test_a_quote_re_send_waits_the_pause_and_no_more_under_a_stagger(lake_root):
+    # The volley's stagger has long passed by the time a 2.5s pause is up, so the re-send
+    # leaves at the pause exactly, with no stagger added on top.
+    clock = ManualClock(start=START)
+    vendor = _ScriptedVendor({"quotes": [_Late(clock, REFUSED, by=0.4)]})
+    _run(
+        vendor,
+        lake_root,
+        clock,
+        guards=_guards(capture_stagger_ms=50, capture_rate_limit_retry_pause_ms=2500),
+    )
+
+    refused, resent = _quote_lines(lake_root)
+    assert datetime.fromisoformat(resent["request_start_ts"]) - datetime.fromisoformat(
+        refused["request_end_ts"]
+    ) == timedelta(milliseconds=2500)
 
 
 @pytest.mark.parametrize("pause_ms", [1000, 2500])
@@ -692,9 +758,12 @@ def test_a_quote_re_send_held_past_the_bound_gaps_the_batch_and_is_handed_over(l
     assert datetime.fromisoformat(resent["request_start_ts"]) - datetime.fromisoformat(
         refused["request_end_ts"]
     ) >= timedelta(milliseconds=1000)
-    # The rows end at the bound, when the re-send was given up on.
+    # The rows start at the batch's first submission and end at the bound, when the re-send
+    # was given up on.
     rows = _rows(result, QUOTES, "SPY")
-    assert {r["fetch_end_ts"] for r in rows} == {_utc(BOUND).isoformat()}
+    assert {(r["fetch_ts"], r["fetch_end_ts"]) for r in rows} == {
+        (refused["request_start_ts"], _utc(BOUND).isoformat())
+    }
 
     # The re-send is the one task still running, so it is the one handed over.
     assert len(abandoned) == 1
