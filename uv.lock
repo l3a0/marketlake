@@ -447,7 +447,6 @@ wheels = [
 name = "marketlake"
 version = "0.0.0"
 source = { editable = "." }
-default-groups = ["capture", "dev"]
 dependencies = [
     { name = "exchange-calendars" },
     { name = "pyarrow" },
