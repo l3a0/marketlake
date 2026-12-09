@@ -1216,6 +1216,31 @@ def test_the_membership_marker_leaves_a_skipped_pass_from_the_option_close_its_n
         pass
 
 
+def test_a_taken_name_moves_the_membership_marker_on_and_says_so(lake_root):
+    """A segment already holding close+5's name does not cost the membership marker.
+
+    The marker steps one microsecond on, the segment already there keeps its row, and the
+    run names the step, because a taken name means a writer the guard does not know of.
+    """
+    _intraday(lake_root, [NEAR_EXP, "2026-09-11"])
+    deadline = et(2026, 9, 2, 16, 20).strftime("%Y%m%dT%H%M%S%f")
+    with journal.SegmentWriter.open(lake_root, CHAINS, "SPY", DAY, deadline, 9):
+        pass
+    short = _WindowVendor(windows={NEAR: _chain([NEAR_EXP]), TAIL: _chain([])})
+
+    outcome = _guard(
+        lake_root, at=FILL_MINUTE, fill=lambda t, s: _fill(lake_root, short, ticker=t)
+    ).run(DAY)
+
+    assert "chains/SPY option_close: marker name taken 1 time(s), stepped past" in (
+        outcome.problems
+    )
+    assert len(_markers(lake_root)) == 1
+    stepped = et(2026, 9, 2, 16, 20, 0, 1).strftime("%Y%m%dT%H%M%S%f")
+    directory = LakePaths(lake_root).segment_dir(CHAINS, "SPY", DAY)
+    assert (directory / f"seg-{stepped}-9.arrows").exists()
+
+
 def test_the_equity_close_marker_stays_phaseless_because_its_minute_is_open(lake_root):
     """The two close markers differ, and deriving the phase is why that is correct.
 

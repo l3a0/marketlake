@@ -1206,6 +1206,15 @@ OVERRUN_AND_GUARD = (gap.SLOT_OVERRUN, close_guard.SPOT_CLOSE_UNOBSERVED)
             "2026-09-02T16:20",
             id="owed-but-no-close",
         ),
+        # The same seed, woken past close+5's minute. No 16:00 is owed, so nothing is
+        # worth a wait, and the guard runs at once rather than a minute later.
+        pytest.param(
+            et(2026, 9, 2, 16, 10, 30),
+            et(2026, 9, 2, 16, 21, 59),
+            (close_guard.SPOT_CLOSE_UNOBSERVED,),
+            "2026-09-02T16:21",
+            id="owed-but-no-close-past-the-fill",
+        ),
         # The sleep crossed no equity close. Handing the guard the seed instead would move
         # it to the 16:21 tick, where the fill is refused.
         pytest.param(
