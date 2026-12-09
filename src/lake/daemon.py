@@ -625,6 +625,17 @@ def _skips_an_equity_close(session_clock: SessionClock, skipped: list[datetime])
     )
 
 
+def _past_close_plus_five(session_clock: SessionClock, slot: datetime) -> bool:
+    """Whether ``slot`` falls after its day's close+5 deadline, where the fill is refused.
+
+    A day the calendar refuses owes no guard run at all, so it counts as past.
+    """
+    try:
+        return slot > session_clock.bounds(slot.date()).option_close_deadline
+    except NotASession:
+        return True
+
+
 def _report(report: MarkingReport, pass_name: str) -> None:
     """Print what a marking pass did, so a pass that failed is not silent.
 
@@ -1738,7 +1749,30 @@ def run_loop_from_config(
         def on_start_guarded(slot: datetime) -> None:
             nonlocal guard_last
             guard_last = slot
-            dispatch.check(clock.now())
+            # The clock is read again here, after the seed, so a restart past close+5 runs
+            # the guard before startup marking walks the day. A machine that slept between
+            # the two reads wakes with ``now`` past the seed, and the first tick then owes
+            # every capture slot in between as an overrun. When those include an equity
+            # close, running the guard here puts its 16:00 marker beside the overrun
+            # marker the tick writes, two rows for one minute (marketlake #608).
+            #
+            # So the guard leaves its run to that tick, which waits for the markers as it
+            # does after any stall across the close, but only once the wake is past
+            # close+5's own minute. The first tick lands a minute after the wake, and
+            # inside that minute the option-close fill is still allowed and the tick's
+            # would be refused. A close nobody fetched can never be bought back, while a
+            # second marker row at 16:00 double-counts the minute but leaves both rows
+            # readable under one ``snap_ts``, so a wake inside that minute runs the guard
+            # here and pays the second row. A tick that wakes from a stall pays neither,
+            # because it runs the guard later in its own minute.
+            now = clock.now()
+            woke = now.astimezone(MARKET_TZ).replace(second=0, microsecond=0)
+            owed = missed_slots(session_clock, slot, woke + TICK)
+            if not (
+                _skips_an_equity_close(session_clock, owed)
+                and _past_close_plus_five(session_clock, woke)
+            ):
+                dispatch.check(now)
             guard_on_start(slot)
 
         def on_tick_guarded(slot: datetime) -> None:

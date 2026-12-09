@@ -1161,6 +1161,119 @@ def test_a_startup_that_outlives_close_plus_five_still_runs_the_guard_after_the_
     assert _guard_found(rig.lake_root) == [["XYZ"]]
 
 
+OVERRUN_AND_GUARD = (gap.SLOT_OVERRUN, close_guard.SPOT_CLOSE_UNOBSERVED)
+
+
+@pytest.mark.parametrize(
+    ("start", "wake", "at_close", "ran_at"),
+    [
+        # The sleep crossed the equity close and ended past close+5's minute, where the
+        # fill is refused anyway. The guard waits for the first tick's overrun markers, as
+        # it does after a stall across the close, and finds 16:00 recorded.
+        pytest.param(
+            et(2026, 9, 2, 15, 59, 30),
+            et(2026, 9, 2, 16, 21, 59),
+            (gap.SLOT_OVERRUN,),
+            "2026-09-02T16:22",
+            id="crossed-past-the-fill",
+        ),
+        # The same sleep, ended inside close+5's minute. The first tick would refuse the
+        # option-close fill, so the guard runs from ``on_start`` and 16:00 carries a
+        # marker from each writer. Every other minute still holds one row.
+        pytest.param(
+            et(2026, 9, 2, 15, 59, 30),
+            et(2026, 9, 2, 16, 20, 59),
+            OVERRUN_AND_GUARD,
+            "2026-09-02T16:20",
+            id="crossed-inside-the-fill",
+        ),
+        # The seed is the equity close itself, so the first tick owes no 16:00 and the
+        # guard runs from ``on_start``.
+        pytest.param(
+            et(2026, 9, 2, 16, 0, 30),
+            et(2026, 9, 2, 16, 20, 59),
+            (close_guard.SPOT_CLOSE_UNOBSERVED,),
+            "2026-09-02T16:20",
+            id="seed-at-the-close",
+        ),
+        # The sleep owes the first tick five slots but no equity close, so the guard does
+        # not wait for it. Waiting would move the guard to the 16:21 tick, where the fill
+        # is refused.
+        pytest.param(
+            et(2026, 9, 2, 16, 10, 30),
+            et(2026, 9, 2, 16, 20, 59),
+            (close_guard.SPOT_CLOSE_UNOBSERVED,),
+            "2026-09-02T16:20",
+            id="owed-but-no-close",
+        ),
+        # The same seed, woken past close+5's minute. No 16:00 is owed, so nothing is
+        # worth a wait, and the guard runs at once rather than a minute later.
+        pytest.param(
+            et(2026, 9, 2, 16, 10, 30),
+            et(2026, 9, 2, 16, 21, 59),
+            (close_guard.SPOT_CLOSE_UNOBSERVED,),
+            "2026-09-02T16:21",
+            id="owed-but-no-close-past-the-fill",
+        ),
+        # The sleep crossed no equity close. Handing the guard the seed instead would move
+        # it to the 16:21 tick, where the fill is refused.
+        pytest.param(
+            et(2026, 9, 2, 16, 19, 30),
+            et(2026, 9, 2, 16, 20, 59),
+            (close_guard.SPOT_CLOSE_UNOBSERVED,),
+            "2026-09-02T16:20",
+            id="after-16:00",
+        ),
+    ],
+)
+def test_a_sleep_between_the_seed_and_the_guards_clock_read_loses_no_minute(
+    tmp_path, monkeypatch, capsys, start, wake, at_close, ran_at
+):
+    """The guard reads the clock in ``on_start``, after ``run_loop`` read the seed.
+
+    A machine that sleeps between those two reads wakes with ``now`` past close+5 while
+    the seed still names a minute before it (marketlake #608). Across the equity close the
+    guard used to run there, ahead of the first tick's overrun markers, and write its
+    16:00 marker into a segment named for 16:00 under the daemon's pid. The overrun pass
+    then picked the same name, its write failed ``O_EXCL``, and 16:01 to 16:15 were left
+    with no row.
+    """
+    rig = _rig(tmp_path)
+    _in_scope_all_day(rig)
+    _record(rig.lake_root, journal.QUOTES_SURFACE, "XYZ", et(2026, 9, 2, 15, 58))
+    clock = ManualClock(start=start)
+    loop = daemon.run_loop
+
+    def sleeping(*args, hooks: daemon.DaemonHooks, **kwargs) -> None:
+        # The outermost ``on_start`` is the guard's, so a sleep here falls after the
+        # seed read and before the guard reads the clock.
+        guarded = hooks.on_start
+
+        def asleep(slot: datetime) -> None:
+            clock.set(wake)
+            guarded(slot)
+
+        loop(*args, hooks=replace(hooks, on_start=asleep), **kwargs)
+
+    monkeypatch.setattr(daemon, "run_loop", sleeping)
+    _run(rig, clock, ticks=1, cycle_runner=_no_cycle)
+
+    close = et(2026, 9, 2, 16, 0)
+    owed = [et(2026, 9, 2, 15, 59) + TICK * minute for minute in range(17)]
+    rows = [
+        row
+        for row in _rows(rig.lake_root, journal.QUOTES_SURFACE, "XYZ", DAY)
+        if datetime.fromisoformat(row["snap_ts"]) >= owed[0]
+    ]
+    expected = Counter(owed) + Counter([close] * (len(at_close) - 1))
+    assert Counter(datetime.fromisoformat(row["snap_ts"]) for row in rows) == expected
+    at_the_close = [row for row in rows if datetime.fromisoformat(row["snap_ts"]) == close]
+    assert tuple(sorted(row["error_class"] for row in at_the_close)) == at_close
+    assert "FileExistsError" not in capsys.readouterr().err
+    files = sorted(report.close_guard_dir(rig.lake_root, DAY).glob("*.json"))
+    assert [json.loads(path.read_text())["at"][:16] for path in files] == [ran_at]
+
+
 def test_a_wake_past_close_plus_five_that_skipped_no_capture_slot_runs_the_guard_that_tick(
     tmp_path,
 ):

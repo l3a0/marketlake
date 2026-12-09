@@ -377,6 +377,96 @@ def test_an_equity_close_gap_marking_recorded_gets_no_second_row(tmp_path, minut
     assert len(rows) == 1 + markers
 
 
+def test_the_spot_close_marker_leaves_a_skipped_pass_from_the_close_its_name(tmp_path):
+    """The marker's segment is named for close+5, never for the 16:00 its row records.
+
+    Both writers write under the daemon's pid, and gap marking names a segment for the
+    first minute it marks. A marker named for 16:00 took the name a skipped-slot pass
+    starting at 16:00 picks, so that pass failed ``O_EXCL`` and 16:01 to 16:15 were left
+    with no row (marketlake #608). The daemon now runs the guard after such a pass, and
+    this keeps the two names apart whatever the order.
+    """
+    spans, master = _scope(("XYZ", False))
+    clock = _clock(et(2026, 9, 2, 16, 20))
+    guard = close_guard.CloseGuard(
+        lake_root=tmp_path, spans=spans, session_clock=clock, master=master, pid=9
+    )
+    marker = gap.GapMarker(
+        lake_root=tmp_path,
+        roster=lambda: Roster.from_mapping({"XYZ": {"options": False}}),
+        session_clock=clock,
+        master=master,
+        spans=spans,
+        pid=9,
+    )
+
+    assert guard.run(DAY).unobserved == ("XYZ",)
+    skipped = [et(2026, 9, 2, 16, 0) + timedelta(minutes=minute) for minute in range(16)]
+    marked = marker.on_skipped(skipped)
+
+    assert marked.problems == ()
+    assert marked.rows == len(skipped)
+
+
+@pytest.mark.parametrize("taken", [1, 7])
+def test_a_taken_name_moves_the_guards_marker_on_rather_than_losing_it(tmp_path, taken):
+    """A segment already holding close+5's name does not cost the guard its marker.
+
+    In production a capture cycle stamps the UTC clock, so one that starts at the
+    microsecond 12:20:00.000000 Eastern spells the marker's name under the same pid. The
+    marker moves on a microsecond at a time, up to its last try, the segment already there
+    keeps its row, and the run says the name was taken so the step leaves a record.
+    """
+    batch = journal.gap_rows(
+        journal.QUOTES_SURFACE, ticker="XYZ", slots=[et(2026, 9, 2, 15, 0)], error_class="x"
+    )
+    for step in range(taken):
+        stamp = et(2026, 9, 2, 16, 20, 0, step).strftime(_STAMP_FORMAT)
+        with journal.SegmentWriter.open(
+            tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, stamp, 9
+        ) as writer:
+            writer.write_cycle(batch)
+
+    outcome = _guard(tmp_path, _clock(et(2026, 9, 2, 16, 20)), [("XYZ", False)]).run(DAY)
+
+    assert outcome.problems == (
+        f"quotes/XYZ spot_close: marker name taken {taken} time(s), stepped past",
+    )
+    rows = _rows(tmp_path, "quotes", "XYZ", DAY)
+    assert sorted(row["error_class"] for row in rows) == sorted(
+        [close_guard.SPOT_CLOSE_UNOBSERVED] + ["x"] * taken
+    )
+    stamp = et(2026, 9, 2, 16, 20, 0, taken).strftime(_STAMP_FORMAT)
+    directory = LakePaths(tmp_path).segment_dir(journal.QUOTES_SURFACE, "XYZ", DAY)
+    assert (directory / f"seg-{stamp}-9.arrows").exists()
+
+
+def test_a_marker_whose_every_name_is_taken_says_so_rather_than_vanishing(tmp_path):
+    """Eight taken names leave the marker unwritten, and the run names the failure.
+
+    The guard stops stepping after eight tries rather than walking on without bound. The
+    close then has no marker, which the report has to say, because a missing row is the
+    loss nobody counts.
+    """
+    batch = journal.gap_rows(
+        journal.QUOTES_SURFACE, ticker="XYZ", slots=[et(2026, 9, 2, 15, 0)], error_class="x"
+    )
+    for step in range(8):
+        stamp = et(2026, 9, 2, 16, 20, 0, step).strftime(_STAMP_FORMAT)
+        with journal.SegmentWriter.open(
+            tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, stamp, 9
+        ) as writer:
+            writer.write_cycle(batch)
+
+    outcome = _guard(tmp_path, _clock(et(2026, 9, 2, 16, 20)), [("XYZ", False)]).run(DAY)
+
+    assert outcome.problems == ("quotes/XYZ spot_close: FileExistsError",)
+    rows = _rows(tmp_path, "quotes", "XYZ", DAY)
+    assert [row["error_class"] for row in rows] == ["x"] * 8
+    directory = LakePaths(tmp_path).segment_dir(journal.QUOTES_SURFACE, "XYZ", DAY)
+    assert len(list(directory.glob("*.arrows"))) == 8
+
+
 def _unreadable_minute(root: Path, ticker: str) -> Path:
     """A segment the tagged read answers cleanly and the minute read cannot.
 
