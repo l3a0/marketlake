@@ -1761,9 +1761,10 @@ def run_loop_from_config(
             # close+5's own minute. The first tick lands a minute after the wake, and
             # inside that minute the option-close fill is still allowed and the tick's
             # would be refused. A close nobody fetched can never be bought back, while a
-            # second marker row at 16:00 is a count a reader can correct, so a wake inside
-            # that minute runs the guard here and pays the second row. A tick that wakes
-            # from a stall pays neither, because it runs the guard later in its own minute.
+            # second marker row at 16:00 double-counts the minute but leaves both rows
+            # readable under one ``snap_ts``, so a wake inside that minute runs the guard
+            # here and pays the second row. A tick that wakes from a stall pays neither,
+            # because it runs the guard later in its own minute.
             now = clock.now()
             woke = now.astimezone(MARKET_TZ).replace(second=0, microsecond=0)
             owed = missed_slots(session_clock, slot, woke + TICK)
