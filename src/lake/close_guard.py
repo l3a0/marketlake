@@ -45,7 +45,9 @@ still gets one row however the writers are ordered. There are four orders.
    or a stall that ends between the equity close and close+5.
 3. On a tick that wakes past close+5 from a stall across the equity close, the daemon's
    wiring runs the guard after that tick's overrun markers, so this is order 2 again
-   rather than a race.
+   rather than a race. A startup that slept across the equity close between the loop's
+   first clock read and the guard's own leaves the guard to that first tick, for the
+   same reason (marketlake #608).
 4. When the 16:00 cycle's quotes write fails, the cycle itself writes a gap row at the
    failed segment's path, tagged with the close, minutes before the guard runs
    (marketlake #769). The guard reads it as a cycle that ran and failed, as after a fetch
