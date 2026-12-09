@@ -49,12 +49,20 @@ def _inputs() -> dict[str, Any]:
 
 
 def test_the_triggers_are_the_siblings_with_infra_watched_too() -> None:
+    """Protects the owner from a failure email for every pull request event.
+
+    Since 2026-12-02 GitHub's default Actions policy blocks ``pull_request_target`` on
+    public repositories, so a run it starts ends in ``startup_failure``. No pull request
+    event is listed: ``pull_request`` would run a branch's own copy of this file, and the
+    board needs neither, because CI's end reaches it through ``workflow_run``. That entry
+    takes no ``branches`` filter, since GitHub matches one against the CI run's head
+    branch and would drop every pull request's CI run from the board.
+    """
     # YAML 1.1 reads the bare key `on` as true.
     triggers = _workflow()[True]
     assert list(triggers) == [
         "issues",
         "issue_comment",
-        "pull_request_target",
         "workflow_run",
         "schedule",
         "workflow_dispatch",
@@ -62,11 +70,20 @@ def test_the_triggers_are_the_siblings_with_infra_watched_too() -> None:
     assert triggers["issues"] is None
     assert triggers["issue_comment"] is None
     assert triggers["workflow_dispatch"] is None
-    assert triggers["pull_request_target"] == {
-        "branches": ["main"],
-        "types": ["opened", "synchronize", "reopened", "closed", "edited"],
-    }
     assert triggers["workflow_run"] == {"workflows": ["CI", "Infra"], "types": ["completed"]}
+
+
+def test_the_file_has_one_trigger_block_and_it_names_no_pull_request_event() -> None:
+    """The control for the test above, which reads parsed YAML.
+
+    PyYAML keeps the last of two ``on:`` keys without a word, so a second block could
+    hide the first from the parsed check. The raw text is read too: one ``on:`` line,
+    and no ``pull_request`` in the block it opens, whatever the spelling of the key.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.findall(r"^['\"]?on['\"]?\s*:", text, re.M) == ["on:"]
+    block = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert "pull_request" not in block
 
 
 def test_the_workflows_it_watches_exist_under_those_names() -> None:
@@ -210,8 +227,10 @@ def test_only_a_job_in_the_pages_environment_can_mint_an_oidc_token() -> None:
 
     The caller grants ``id-token: write`` because the called deploy job needs it to
     prove itself to Pages. A called job holding that scope outside the ``github-pages``
-    environment, on a ``pull_request_target`` run, would mint a token whose subject ends
-    in ``:pull_request``, which an AWS role in ``infra/bootstrap/roles.tf`` trusts. So a
+    environment, on a run a pull request event started, would mint a token whose subject
+    ends in ``:pull_request``, which an AWS role in ``infra/bootstrap/roles.tf`` trusts.
+    No pull request event starts this workflow today, and this check still stands in
+    case one is added back. So a
     re-pin whose record gives that scope to a job outside the environment fails here.
     """
     minting = {
