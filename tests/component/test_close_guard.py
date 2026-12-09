@@ -377,6 +377,63 @@ def test_an_equity_close_gap_marking_recorded_gets_no_second_row(tmp_path, minut
     assert len(rows) == 1 + markers
 
 
+def test_the_spot_close_marker_leaves_a_skipped_pass_from_the_close_its_name(tmp_path):
+    """The marker's segment is named for close+5, never for the 16:00 its row records.
+
+    Both writers write under the daemon's pid, and gap marking names a segment for the
+    first minute it marks. A marker named for 16:00 took the name a skipped-slot pass
+    starting at 16:00 picks, so that pass failed ``O_EXCL`` and 16:01 to 16:15 were left
+    with no row (marketlake #608). The daemon now runs the guard after such a pass, and
+    this keeps the two names apart whatever the order.
+    """
+    spans, master = _scope(("XYZ", False))
+    clock = _clock(et(2026, 9, 2, 16, 20))
+    guard = close_guard.CloseGuard(
+        lake_root=tmp_path, spans=spans, session_clock=clock, master=master, pid=9
+    )
+    marker = gap.GapMarker(
+        lake_root=tmp_path,
+        roster=lambda: Roster.from_mapping({"XYZ": {"options": False}}),
+        session_clock=clock,
+        master=master,
+        spans=spans,
+        pid=9,
+    )
+
+    assert guard.run(DAY).unobserved == ("XYZ",)
+    skipped = [et(2026, 9, 2, 16, 0) + timedelta(minutes=minute) for minute in range(16)]
+    marked = marker.on_skipped(skipped)
+
+    assert marked.problems == ()
+    assert marked.rows == len(skipped)
+
+
+def test_a_taken_name_moves_the_guards_marker_on_rather_than_losing_it(tmp_path):
+    """A writer stamping from the clock can hold close+5's name, and the marker still lands.
+
+    The guard's own fill is that writer when it lands at the deadline's exact microsecond
+    under the same pid. The marker moves one microsecond on, and the segment already
+    there keeps its row.
+    """
+    taken = et(2026, 9, 2, 16, 20).strftime(_STAMP_FORMAT)
+    batch = journal.gap_rows(
+        journal.QUOTES_SURFACE, ticker="XYZ", slots=[et(2026, 9, 2, 15, 0)], error_class="x"
+    )
+    with journal.SegmentWriter.open(
+        tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, taken, 9
+    ) as writer:
+        writer.write_cycle(batch)
+
+    outcome = _guard(tmp_path, _clock(et(2026, 9, 2, 16, 20)), [("XYZ", False)]).run(DAY)
+
+    assert outcome.problems == ()
+    rows = _rows(tmp_path, "quotes", "XYZ", DAY)
+    assert sorted(row["error_class"] for row in rows) == [
+        close_guard.SPOT_CLOSE_UNOBSERVED,
+        "x",
+    ]
+
+
 def _unreadable_minute(root: Path, ticker: str) -> Path:
     """A segment the tagged read answers cleanly and the minute read cannot.
 

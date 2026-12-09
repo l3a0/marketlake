@@ -67,7 +67,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from lake import journal
@@ -93,6 +93,10 @@ SPOT_CLOSE_UNOBSERVED = "spot_close_unobserved"
 OPTION_CLOSE_SERIES_ABSENT = "option_close_series_absent"
 
 _STAMP = "%Y%m%dT%H%M%S%f"
+
+# How many names one marker segment tries before its write gives up. ``_write`` says why
+# a name can be taken. Two writers at most share a stamp, so a few is plenty.
+_NAME_TRIES = 8
 
 
 @dataclass(frozen=True)
@@ -626,12 +630,35 @@ class CloseGuard:
         return phase.value if phase is SessionPhase.POST_EQUITY_CLOSE else None
 
     def _write(self, surface: str, ticker: str, slot: datetime, batch) -> None:
-        """Lay one batch down as its own segment, the way the option-close fill does."""
-        stamp = slot.strftime(_STAMP)
-        with journal.SegmentWriter.open(
-            self._root, surface, ticker, slot.date(), stamp, self._pid
-        ) as writer:
-            writer.write_cycle(batch)
+        """Lay one batch down as its own segment, the way the option-close fill does.
+
+        The segment is named for the day's close+5 deadline, not for the close minute its
+        row records. Gap marking names each of its segments for the first minute it marks,
+        under the same pid, and that minute can be either close. A segment named for the
+        close then takes the name a skipped-slot pass starting at that close picks, and
+        whichever writes second fails ``O_EXCL`` and loses every row it carried
+        (marketlake #608). Gap marking only marks capture slots, and capture ends at the
+        option close, so no minute it marks is the deadline five minutes later.
+
+        A name can still be taken by a writer that stamps from the clock, such as this
+        run's own fill landing at the deadline's exact microsecond. So a taken name moves
+        the stamp on by one microsecond, a few times at most. The file is never opened over
+        another, because ``SegmentWriter`` creates it exclusively.
+        """
+        start = self._session_clock.bounds(slot.date()).option_close_deadline
+        for tried in range(_NAME_TRIES):
+            stamp = (start + timedelta(microseconds=tried)).strftime(_STAMP)
+            try:
+                writer = journal.SegmentWriter.open(
+                    self._root, surface, ticker, slot.date(), stamp, self._pid
+                )
+            except FileExistsError:
+                if tried == _NAME_TRIES - 1:
+                    raise
+                continue
+            with writer:
+                writer.write_cycle(batch)
+            return
 
     def _marker(
         self, surface: str, ticker: str, slot: datetime, close_tag: str, error_class: str

@@ -1738,7 +1738,22 @@ def run_loop_from_config(
         def on_start_guarded(slot: datetime) -> None:
             nonlocal guard_last
             guard_last = slot
-            dispatch.check(clock.now())
+            # The clock is read again here, after the seed, so a restart past close+5 runs
+            # the guard before startup marking walks the day. A machine that slept between
+            # the two reads wakes with ``now`` past the seed, and the first tick then owes
+            # every capture slot in between as an overrun. When those include an equity
+            # close, the guard leaves its run to that tick, which waits for the markers as
+            # it does after any stall across the close. Running it here would put its 16:00
+            # marker ahead of theirs, a second row for that minute (marketlake #608).
+            #
+            # Only then, for the reason the tick gives. A sleep that crossed no equity
+            # close owes no marker the guard can collide with, and waiting a tick from a
+            # wake inside close+5's minute would refuse the option-close fill.
+            now = clock.now()
+            woke = now.astimezone(MARKET_TZ).replace(second=0, microsecond=0)
+            owed = missed_slots(session_clock, slot, woke + TICK)
+            if not _skips_an_equity_close(session_clock, owed):
+                dispatch.check(now)
             guard_on_start(slot)
 
         def on_tick_guarded(slot: datetime) -> None:
