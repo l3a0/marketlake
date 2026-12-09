@@ -76,14 +76,25 @@ def test_the_triggers_are_the_siblings_with_infra_watched_too() -> None:
 def test_the_file_has_one_trigger_block_and_it_names_no_pull_request_event() -> None:
     """The control for the test above, which reads parsed YAML.
 
-    PyYAML keeps the last of two ``on:`` keys without a word, so a second block could
-    hide the first from the parsed check. The raw text is read too: one ``on:`` line,
-    and no ``pull_request`` in the block it opens, whatever the spelling of the key.
+    PyYAML keeps the last of two keys that parse the same without a word, so a second
+    block could hide the first from the parsed check. YAML 1.1 reads a plain ``on``,
+    ``On``, ``yes`` or ``true`` as one boolean key, whether written plainly or as
+    ``? on``, and GitHub reads a quoted ``"on"`` as the trigger key too. So this reads
+    the node tree, where no key has been merged yet: exactly one top-level key is a
+    boolean or the word ``on`` in any quotes or case, and the text of the block under it
+    names no ``pull_request``.
     """
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert re.findall(r"^['\"]?on['\"]?\s*:", text, re.M) == ["on:"]
-    block = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert "pull_request" not in block
+    root = yaml.compose(text)
+    assert isinstance(root, yaml.MappingNode)
+    trigger_keys = [
+        (key, value)
+        for key, value in root.value
+        if key.tag == "tag:yaml.org,2002:bool" or str(key.value).lower() == "on"
+    ]
+    assert [key.value for key, _ in trigger_keys] == ["on"]
+    _, block = trigger_keys[0]
+    assert "pull_request" not in text[block.start_mark.index : block.end_mark.index]
 
 
 def test_the_workflows_it_watches_exist_under_those_names() -> None:
