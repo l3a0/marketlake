@@ -2152,10 +2152,12 @@ def segment_path(
     """The on-disk path for a segment. It mirrors the fixture-lake convention exactly.
 
     The path is ``journal/date=D/surface=S/ticker=T/seg-<start_ts>-<pid>.arrows``.
-    The ``start_ts`` is a second-or-finer stamp of when the writer session began. The
-    ``pid`` is the writer process id. Together they make the name unique per writer
-    session, so a manual re-run or a crash-loop restart cannot collide with a live
-    segment by accident.
+    The ``start_ts`` is a second-or-finer stamp the writer chooses. A capture cycle
+    stamps the clock reading it started at, and a marker writer stamps a minute it marks
+    or, for the close+5 guard, the day's close+5 deadline. The ``pid`` is the writer
+    process id. Writers in one process stay apart by what they stamp, which the design
+    doc's "Minutely mechanics" section explains, and the pid keeps a manual re-run or a
+    crash-loop restart from colliding with a live segment by accident.
 
     This is the ``lake_root``-argument spelling of ``LakePaths.segment_path``. It
     delegates there, so the two can never drift apart.

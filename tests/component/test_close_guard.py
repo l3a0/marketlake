@@ -408,30 +408,63 @@ def test_the_spot_close_marker_leaves_a_skipped_pass_from_the_close_its_name(tmp
     assert marked.rows == len(skipped)
 
 
-def test_a_taken_name_moves_the_guards_marker_on_rather_than_losing_it(tmp_path):
-    """A writer stamping from the clock can hold close+5's name, and the marker still lands.
+@pytest.mark.parametrize("taken", [1, 7])
+def test_a_taken_name_moves_the_guards_marker_on_rather_than_losing_it(tmp_path, taken):
+    """A segment already holding close+5's name does not cost the guard its marker.
 
-    The guard's own fill is that writer when it lands at the deadline's exact microsecond
-    under the same pid. The marker moves one microsecond on, and the segment already
-    there keeps its row.
+    In production a capture cycle stamps the UTC clock, so one that starts at the
+    microsecond 12:20:00.000000 Eastern spells the marker's name under the same pid. The
+    marker moves on a microsecond at a time, up to its last try, the segment already there
+    keeps its row, and the run says the name was taken so the step leaves a record.
     """
-    taken = et(2026, 9, 2, 16, 20).strftime(_STAMP_FORMAT)
     batch = journal.gap_rows(
         journal.QUOTES_SURFACE, ticker="XYZ", slots=[et(2026, 9, 2, 15, 0)], error_class="x"
     )
-    with journal.SegmentWriter.open(
-        tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, taken, 9
-    ) as writer:
-        writer.write_cycle(batch)
+    for step in range(taken):
+        stamp = et(2026, 9, 2, 16, 20, 0, step).strftime(_STAMP_FORMAT)
+        with journal.SegmentWriter.open(
+            tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, stamp, 9
+        ) as writer:
+            writer.write_cycle(batch)
 
     outcome = _guard(tmp_path, _clock(et(2026, 9, 2, 16, 20)), [("XYZ", False)]).run(DAY)
 
-    assert outcome.problems == ()
+    assert outcome.problems == (
+        f"quotes/XYZ spot_close: marker name taken {taken} time(s), stepped past",
+    )
     rows = _rows(tmp_path, "quotes", "XYZ", DAY)
-    assert sorted(row["error_class"] for row in rows) == [
-        close_guard.SPOT_CLOSE_UNOBSERVED,
-        "x",
-    ]
+    assert sorted(row["error_class"] for row in rows) == sorted(
+        [close_guard.SPOT_CLOSE_UNOBSERVED] + ["x"] * taken
+    )
+    stamp = et(2026, 9, 2, 16, 20, 0, taken).strftime(_STAMP_FORMAT)
+    directory = LakePaths(tmp_path).segment_dir(journal.QUOTES_SURFACE, "XYZ", DAY)
+    assert (directory / f"seg-{stamp}-9.arrows").exists()
+
+
+def test_a_marker_whose_every_name_is_taken_says_so_rather_than_vanishing(tmp_path):
+    """Eight taken names leave the marker unwritten, and the run names the failure.
+
+    The guard stops stepping after eight tries rather than walking on without bound. The
+    close then has no marker, which the report has to say, because a missing row is the
+    loss nobody counts.
+    """
+    batch = journal.gap_rows(
+        journal.QUOTES_SURFACE, ticker="XYZ", slots=[et(2026, 9, 2, 15, 0)], error_class="x"
+    )
+    for step in range(8):
+        stamp = et(2026, 9, 2, 16, 20, 0, step).strftime(_STAMP_FORMAT)
+        with journal.SegmentWriter.open(
+            tmp_path, journal.QUOTES_SURFACE, "XYZ", DAY, stamp, 9
+        ) as writer:
+            writer.write_cycle(batch)
+
+    outcome = _guard(tmp_path, _clock(et(2026, 9, 2, 16, 20)), [("XYZ", False)]).run(DAY)
+
+    assert outcome.problems == ("quotes/XYZ spot_close: FileExistsError",)
+    rows = _rows(tmp_path, "quotes", "XYZ", DAY)
+    assert [row["error_class"] for row in rows] == ["x"] * 8
+    directory = LakePaths(tmp_path).segment_dir(journal.QUOTES_SURFACE, "XYZ", DAY)
+    assert len(list(directory.glob("*.arrows"))) == 8
 
 
 def _unreadable_minute(root: Path, ticker: str) -> Path:

@@ -46,8 +46,11 @@ still gets one row however the writers are ordered. There are four orders.
 3. On a tick that wakes past close+5 from a stall across the equity close, the daemon's
    wiring runs the guard after that tick's overrun markers, so this is order 2 again
    rather than a race. A startup that slept across the equity close between the loop's
-   first clock read and the guard's own leaves the guard to that first tick, for the
-   same reason (marketlake #608).
+   first clock read and the guard's own, and woke past close+5's minute, leaves the
+   guard to that first tick for the same reason (marketlake #608). One that woke inside
+   close+5's minute runs the guard at once, because the first tick would refuse the
+   option-close fill. The close minute then carries a row from the guard and one from
+   the tick's overrun markers, which is the price of keeping the fill.
 4. When the 16:00 cycle's quotes write fails, the cycle itself writes a gap row at the
    failed segment's path, tagged with the close, minutes before the guard runs
    (marketlake #769). The guard reads it as a cycle that ran and failed, as after a fetch
@@ -327,7 +330,9 @@ class CloseGuard:
             try:
                 if self._is_sealed(sealed, journal.QUOTES_SURFACE, ticker, day):
                     continue
-                self._check_spot_close(ticker, bounds.equity_close, found)
+                self._check_spot_close(
+                    ticker, bounds.equity_close, bounds.option_close_deadline, found
+                )
             except Exception as exc:  # noqa: BLE001 - one ticker, not the run
                 found.problems.append(f"quotes/{ticker}: {type(exc).__name__}: {exc}")
         for ticker, options in option_owed:
@@ -418,7 +423,9 @@ class CloseGuard:
 
     # -- the unrecoverable half ------------------------------------------------
 
-    def _check_spot_close(self, ticker: str, slot: datetime, found: _Findings) -> None:
+    def _check_spot_close(
+        self, ticker: str, slot: datetime, named_at: datetime, found: _Findings
+    ) -> None:
         """Mark an equity close nobody observed. Never fetch one.
 
         Quotes carry the underlying, so this is asked of the quotes surface. A data row
@@ -495,10 +502,18 @@ class CloseGuard:
             found.unobserved.append(ticker)
             return
         try:
-            self._marker(journal.QUOTES_SURFACE, ticker, slot, SPOT_CLOSE, SPOT_CLOSE_UNOBSERVED)
+            stepped = self._marker(
+                journal.QUOTES_SURFACE,
+                ticker,
+                slot,
+                SPOT_CLOSE,
+                SPOT_CLOSE_UNOBSERVED,
+                named_at=named_at,
+            )
         except OSError as exc:
             found.problems.append(f"quotes/{ticker} spot_close: {type(exc).__name__}")
             return
+        _say_stepped(found, f"quotes/{ticker} spot_close", stepped)
         found.unobserved.append(ticker)
 
     # -- the recoverable half --------------------------------------------------
@@ -600,10 +615,13 @@ class CloseGuard:
         if not missing:
             return
         try:
-            self._series_marker(ticker, bounds.option_close, missing)
+            stepped = self._series_marker(
+                ticker, bounds.option_close, missing, named_at=bounds.option_close_deadline
+            )
         except OSError as exc:
             found.problems.append(f"chains/{ticker} option_close: {type(exc).__name__}")
             return
+        _say_stepped(found, f"chains/{ticker} option_close", stepped)
         found.shortfalls.append(f"{ticker}: {len(missing)} expirations")
 
     # -- the marker write ------------------------------------------------------
@@ -631,25 +649,33 @@ class CloseGuard:
             return None
         return phase.value if phase is SessionPhase.POST_EQUITY_CLOSE else None
 
-    def _write(self, surface: str, ticker: str, slot: datetime, batch) -> None:
-        """Lay one batch down as its own segment, the way the option-close fill does.
+    def _write(
+        self, surface: str, ticker: str, slot: datetime, batch, *, named_at: datetime
+    ) -> int:
+        """Lay one batch down as its own segment, and say how many taken names it passed.
 
-        The segment is named for the day's close+5 deadline, not for the close minute its
-        row records. Gap marking names each of its segments for the first minute it marks,
-        under the same pid, and that minute can be either close. A segment named for the
-        close then takes the name a skipped-slot pass starting at that close picks, and
-        whichever writes second fails ``O_EXCL`` and loses every row it carried
+        The segment is named for ``named_at``, the day's close+5 deadline, not for the
+        close minute its row records. Gap marking names each of its segments for the first
+        minute it marks, under the same pid, and that minute can be either close. A segment
+        named for the close then takes the name a skipped-slot pass starting at that close
+        picks, and whichever writes second fails ``O_EXCL`` and loses every row it carried
         (marketlake #608). Gap marking only marks capture slots, and capture ends at the
-        option close, so no minute it marks is the deadline five minutes later.
+        option close, so no minute it marks is the deadline five minutes later. The
+        deadline comes from the bounds ``run`` already read, so naming the segment asks
+        the calendar nothing more.
 
-        A name can still be taken by a writer that stamps from the clock, such as this
-        run's own fill landing at the deadline's exact microsecond. So a taken name moves
-        the stamp on by one microsecond, a few times at most. The file is never opened over
-        another, because ``SegmentWriter`` creates it exclusively.
+        No production writer is known to take that name. Capture and the fill stamp their
+        segments in UTC and this one is in Eastern time, so a capture cycle would have to
+        start at 12:20:00.000000 Eastern to the microsecond. A file left by a crash under a
+        reused pid could hold it too. So a taken name moves the stamp on by one
+        microsecond, up to ``_NAME_TRIES`` names, and the count goes back to the caller,
+        which names it as a problem, because any step means a writer this code does not
+        know of. Past the last name the ``FileExistsError`` reaches the caller as any other
+        failed write does. The file is never opened over another, because
+        ``SegmentWriter`` creates it exclusively.
         """
-        start = self._session_clock.bounds(slot.date()).option_close_deadline
         for tried in range(_NAME_TRIES):
-            stamp = (start + timedelta(microseconds=tried)).strftime(_STAMP)
+            stamp = (named_at + timedelta(microseconds=tried)).strftime(_STAMP)
             try:
                 writer = journal.SegmentWriter.open(
                     self._root, surface, ticker, slot.date(), stamp, self._pid
@@ -660,13 +686,21 @@ class CloseGuard:
                 continue
             with writer:
                 writer.write_cycle(batch)
-            return
+            return tried
+        raise AssertionError("unreachable: the last name either opens or raises")
 
     def _marker(
-        self, surface: str, ticker: str, slot: datetime, close_tag: str, error_class: str
-    ) -> None:
+        self,
+        surface: str,
+        ticker: str,
+        slot: datetime,
+        close_tag: str,
+        error_class: str,
+        *,
+        named_at: datetime,
+    ) -> int:
         """One tagged marker row in its own segment, like the option-close fill."""
-        self._write(
+        return self._write(
             surface,
             ticker,
             slot,
@@ -678,9 +712,12 @@ class CloseGuard:
                 close_tag=close_tag,
                 session_phase=self._phase_of(slot),
             ),
+            named_at=named_at,
         )
 
-    def _series_marker(self, ticker: str, slot: datetime, expirations: list[str]) -> None:
+    def _series_marker(
+        self, ticker: str, slot: datetime, expirations: list[str], *, named_at: datetime
+    ) -> int:
         """One row per expiration the intraday chain carried and the fill did not.
 
         All of them ride one segment and one batch, because they are one fact per series
@@ -691,7 +728,7 @@ class CloseGuard:
         by one writer session and never re-opened, and the fill closed its own before this
         comparison could be made.
         """
-        self._write(
+        return self._write(
             journal.CHAINS_SURFACE,
             ticker,
             slot,
@@ -704,7 +741,18 @@ class CloseGuard:
                 close_tag=OPTION_CLOSE,
                 session_phase=self._phase_of(slot),
             ),
+            named_at=named_at,
         )
+
+
+def _say_stepped(found: _Findings, where: str, stepped: int) -> None:
+    """Name a marker that had to step past taken names, though its row landed.
+
+    ``CloseGuard._write`` says why a step means a writer nobody expected, which is worth
+    a line on stderr and in the report even when nothing was lost.
+    """
+    if stepped:
+        found.problems.append(f"{where}: marker name taken {stepped} time(s), stepped past")
 
 
 __all__ = [
