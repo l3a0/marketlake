@@ -125,14 +125,17 @@ def test_the_permissions_are_exactly_read_and_the_oidc_token() -> None:
 def test_every_action_is_pinned_to_a_commit(path: Path) -> None:
     """Covers every workflow file, not only ``deploy.yml``, so a new file is covered too.
 
-    A tag can be moved and a commit cannot. A moved tag in ``deploy.yml`` or ``infra.yml``
-    would run in a job that can get an AWS role, and one in ``ci.yml`` could turn the
-    required ``test`` check green. A job calls a reusable workflow with its own ``uses:``.
+    A tag can be moved and a commit cannot. A moved tag in ``deploy.yml``, or in the plan
+    or apply job of ``infra.yml``, would run where a step can get an AWS role. One in
+    ``ci.yml`` could turn the required ``test`` check green. A job calls a reusable workflow
+    with its own ``uses:``. Counting the file's ``uses:`` lines shows that none was left
+    unread.
     """
-    jobs = yaml.safe_load(path.read_text())["jobs"].values()
+    text = path.read_text()
+    jobs = yaml.safe_load(text)["jobs"].values()
     uses = [job["uses"] for job in jobs if "uses" in job]
     uses += [step["uses"] for job in jobs for step in job.get("steps", []) if "uses" in step]
-    assert uses
+    assert len(uses) == len(re.findall(r"^[ -]*uses:", text, re.MULTILINE))
     for use in uses:
         assert re.fullmatch(r"[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}", use), use
 
@@ -153,6 +156,10 @@ def test_the_checkout_keeps_no_token() -> None:
     """The head check reads ``main`` anonymously, so the checkout leaves no token in
     ``.git/config`` for a later step to find."""
     assert _uses("actions/checkout")["with"] == {"persist-credentials": False}
+    # ci.yml runs a pull request's code after its checkout, so it keeps none either (#1036).
+    steps = yaml.safe_load(WORKFLOW.with_name("ci.yml").read_text())["jobs"]["test"]["steps"]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert [step.get("with") for step in checkouts] == [{"persist-credentials": False}]
 
 
 def test_the_region_is_the_one_the_deploy_role_names() -> None:
