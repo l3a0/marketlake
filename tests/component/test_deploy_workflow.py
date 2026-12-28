@@ -7,6 +7,7 @@ shows up first on ``main``. These run in ``ci.yml``'s required ``test`` job inst
    environment's approval, and a second run waits rather than cancelling one halfway.
 2. Its permissions are exactly ``contents: read`` and ``id-token: write``, and every
    action is pinned to a 40-digit commit, because any step can mint the job's OIDC token.
+   That test reads every file under ``.github/workflows/``.
 3. An empty ``AWS_DEPLOY_ROLE_ARN`` stops the run before anything assumes a role, and
    the check that ``main`` still points at the run's commit gates every later step.
    Running both steps' scripts shows what each does.
@@ -42,6 +43,7 @@ from tests.component.test_infra_config import _jsonencode_argument, _resources
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy.yml"
+WORKFLOWS = sorted(WORKFLOW.parent.glob("*.y*ml"))
 SEND = ROOT / "deploy" / "send-deploy.sh"
 FRESH = "steps.head.outputs.state == 'fresh'"
 
@@ -59,6 +61,13 @@ def _step(name: str) -> dict[str, Any]:
     steps = [step for step in _job()["steps"] if step.get("name") == name]
     assert len(steps) == 1, f"expected one step named {name!r}, found {len(steps)}"
     return steps[0]
+
+
+def _every_use(workflow: dict[Any, Any]) -> list[str]:
+    """The code a workflow names. A job calls a reusable workflow with its own ``uses:``."""
+    jobs = workflow["jobs"].values()
+    steps = [step for job in jobs for step in job.get("steps", [])]
+    return [item["uses"] for item in [*jobs, *steps] if "uses" in item]
 
 
 def _uses(prefix: str) -> dict[str, Any]:
@@ -119,11 +128,22 @@ def test_the_permissions_are_exactly_read_and_the_oidc_token() -> None:
     assert _job()["permissions"] == {"contents": "read", "id-token": "write"}
 
 
-def test_every_action_is_pinned_to_a_commit() -> None:
-    uses = [step["uses"] for step in _job()["steps"] if "uses" in step]
-    assert uses
-    for use in uses:
-        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use), use
+def test_the_pin_check_reads_every_job_and_step() -> None:
+    steps = [{"run": "true"}, {"uses": "a/b@1"}, {"uses": "a/c@1"}]
+    workflow = {"jobs": {"call": {"uses": "a/d@1"}, "x": {"steps": steps}, "y": {"steps": steps}}}
+    assert sorted(_every_use(workflow)) == ["a/b@1", "a/b@1", "a/c@1", "a/c@1", "a/d@1"]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
+def test_every_action_is_pinned_to_a_commit(path: Path) -> None:
+    """Covers every workflow file, not only ``deploy.yml``, so a new file is covered too.
+
+    A tag can be moved and a commit cannot. A moved tag in ``deploy.yml``, or in the plan
+    or apply job of ``infra.yml``, would run where a step can get an AWS role. One in
+    ``ci.yml`` could turn the required ``test`` check green.
+    """
+    for use in _every_use(yaml.safe_load(path.read_text())):
+        assert re.fullmatch(r"[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}", use), use
 
 
 def test_the_credentials_stay_masked_and_last_the_job() -> None:
@@ -142,6 +162,13 @@ def test_the_checkout_keeps_no_token() -> None:
     """The head check reads ``main`` anonymously, so the checkout leaves no token in
     ``.git/config`` for a later step to find."""
     assert _uses("actions/checkout")["with"] == {"persist-credentials": False}
+    # ci.yml runs a pull request's code after its checkout, so it keeps none either (#1036).
+    jobs = yaml.safe_load(WORKFLOW.with_name("ci.yml").read_text())["jobs"].values()
+    steps = [step for job in jobs for step in job.get("steps", [])]
+    checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+    assert checkouts
+    for step in checkouts:
+        assert step.get("with", {}).get("persist-credentials") is False
 
 
 def test_the_region_is_the_one_the_deploy_role_names() -> None:
