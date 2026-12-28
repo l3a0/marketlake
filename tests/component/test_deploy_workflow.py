@@ -7,6 +7,7 @@ shows up first on ``main``. These run in ``ci.yml``'s required ``test`` job inst
    environment's approval, and a second run waits rather than cancelling one halfway.
 2. Its permissions are exactly ``contents: read`` and ``id-token: write``, and every
    action is pinned to a 40-digit commit, because any step can mint the job's OIDC token.
+   That test reads every file under ``.github/workflows/``.
 3. An empty ``AWS_DEPLOY_ROLE_ARN`` stops the run before anything assumes a role, and
    the check that ``main`` still points at the run's commit gates every later step.
    Running both steps' scripts shows what each does.
@@ -42,6 +43,7 @@ from tests.component.test_infra_config import _jsonencode_argument, _resources
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy.yml"
+WORKFLOWS = sorted(WORKFLOW.parent.glob("*.y*ml"))
 SEND = ROOT / "deploy" / "send-deploy.sh"
 FRESH = "steps.head.outputs.state == 'fresh'"
 
@@ -119,11 +121,20 @@ def test_the_permissions_are_exactly_read_and_the_oidc_token() -> None:
     assert _job()["permissions"] == {"contents": "read", "id-token": "write"}
 
 
-def test_every_action_is_pinned_to_a_commit() -> None:
-    uses = [step["uses"] for step in _job()["steps"] if "uses" in step]
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
+def test_every_action_is_pinned_to_a_commit(path: Path) -> None:
+    """Covers every workflow file, not only ``deploy.yml``, so a new file is covered too.
+
+    A tag can be moved and a commit cannot. A moved tag in ``deploy.yml`` or ``infra.yml``
+    would run in a job that can get an AWS role, and one in ``ci.yml`` could turn the
+    required ``test`` check green. A job calls a reusable workflow with its own ``uses:``.
+    """
+    jobs = yaml.safe_load(path.read_text())["jobs"].values()
+    uses = [job["uses"] for job in jobs if "uses" in job]
+    uses += [step["uses"] for job in jobs for step in job.get("steps", []) if "uses" in step]
     assert uses
     for use in uses:
-        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use), use
+        assert re.fullmatch(r"[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}", use), use
 
 
 def test_the_credentials_stay_masked_and_last_the_job() -> None:
