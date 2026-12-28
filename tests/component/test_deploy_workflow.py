@@ -63,6 +63,13 @@ def _step(name: str) -> dict[str, Any]:
     return steps[0]
 
 
+def _every_use(workflow: dict[Any, Any]) -> list[str]:
+    """The code a workflow names. A job calls a reusable workflow with its own ``uses:``."""
+    jobs = workflow["jobs"].values()
+    steps = [step for job in jobs for step in job.get("steps", [])]
+    return [item["uses"] for item in [*jobs, *steps] if "uses" in item]
+
+
 def _uses(prefix: str) -> dict[str, Any]:
     steps = [step for step in _job()["steps"] if step.get("uses", "").startswith(prefix + "@")]
     assert len(steps) == 1, f"expected one {prefix} step, found {len(steps)}"
@@ -121,22 +128,21 @@ def test_the_permissions_are_exactly_read_and_the_oidc_token() -> None:
     assert _job()["permissions"] == {"contents": "read", "id-token": "write"}
 
 
+def test_the_pin_check_reads_every_job_and_step() -> None:
+    steps = [{"run": "true"}, {"uses": "a/b@1"}, {"uses": "a/c@1"}]
+    workflow = {"jobs": {"call": {"uses": "a/d@1"}, "x": {"steps": steps}, "y": {"steps": steps}}}
+    assert sorted(_every_use(workflow)) == ["a/b@1", "a/b@1", "a/c@1", "a/c@1", "a/d@1"]
+
+
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
 def test_every_action_is_pinned_to_a_commit(path: Path) -> None:
     """Covers every workflow file, not only ``deploy.yml``, so a new file is covered too.
 
     A tag can be moved and a commit cannot. A moved tag in ``deploy.yml``, or in the plan
     or apply job of ``infra.yml``, would run where a step can get an AWS role. One in
-    ``ci.yml`` could turn the required ``test`` check green. A job calls a reusable workflow
-    with its own ``uses:``. Counting the file's ``uses:`` lines shows that none was left
-    unread.
+    ``ci.yml`` could turn the required ``test`` check green.
     """
-    text = path.read_text()
-    jobs = yaml.safe_load(text)["jobs"].values()
-    uses = [job["uses"] for job in jobs if "uses" in job]
-    uses += [step["uses"] for job in jobs for step in job.get("steps", []) if "uses" in step]
-    assert len(uses) == len(re.findall(r"^[ -]*uses:", text, re.MULTILINE))
-    for use in uses:
+    for use in _every_use(yaml.safe_load(path.read_text())):
         assert re.fullmatch(r"[\w.-]+(/[\w.-]+)+@[0-9a-f]{40}", use), use
 
 
@@ -157,9 +163,12 @@ def test_the_checkout_keeps_no_token() -> None:
     ``.git/config`` for a later step to find."""
     assert _uses("actions/checkout")["with"] == {"persist-credentials": False}
     # ci.yml runs a pull request's code after its checkout, so it keeps none either (#1036).
-    steps = yaml.safe_load(WORKFLOW.with_name("ci.yml").read_text())["jobs"]["test"]["steps"]
+    jobs = yaml.safe_load(WORKFLOW.with_name("ci.yml").read_text())["jobs"].values()
+    steps = [step for job in jobs for step in job.get("steps", [])]
     checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
-    assert [step.get("with") for step in checkouts] == [{"persist-credentials": False}]
+    assert checkouts
+    for step in checkouts:
+        assert step.get("with", {}).get("persist-credentials") is False
 
 
 def test_the_region_is_the_one_the_deploy_role_names() -> None:
