@@ -17,10 +17,11 @@ unreadable error, and lets only an access failure through as ``OSError``. It liv
 function with four callers rather than in four copies, because a copy can keep one check
 and drop another silently, the argument ``actions.read_master`` already makes for itself.
 
-It imports only pyarrow and the standard library, so none of the four modules gains an
-import cycle. ``lake.paths`` is not its home, because that module answers where a file lives
-and nothing else. ``lake.reference_read`` is not either, because that is the daemon's
-print-once line and runs above these readers.
+It imports only pyarrow, the standard library and ``lake.parquet_footer``, which imports
+nothing else from the lake, so none of the four modules gains an import cycle. ``lake.paths``
+is not its home, because that module answers where a file lives and nothing else.
+``lake.reference_read`` is not either, because that is the daemon's print-once line and runs
+above these readers.
 """
 
 from __future__ import annotations
@@ -31,7 +32,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pyarrow as pa
-import pyarrow.parquet as pq
+
+from lake.parquet_footer import read_whole
 
 # The column every reference table stamps on every row with the table's own version.
 VERSION_COLUMN = "schema_version"
@@ -61,7 +63,8 @@ def read_reference_table[T](
        pyarrow would read as an empty table, and a FIFO, which it would report as absent.
        The check is a stat rather than an open, because Python's ``open`` on a FIFO blocks
        for ever.
-    2. **Read the table.**
+    2. **Read the table**, through ``parquet_footer.read_whole``, so a footer that counts
+       other than the rows decoded is unreadable rather than a table short a row.
     3. **Require an integer version column**, or the file is unreadable. A foreign parquet
        stops here with any number of rows, including none. The type is checked here, and
        only as far as "an integer", so a foreign ``schema_version`` of strings is not
@@ -102,7 +105,7 @@ def read_reference_table[T](
         kind = "a directory" if stat.S_ISDIR(mode) else "not a regular file"
         raise unreadable(path, f"is {kind}")
     try:
-        table = pq.read_table(path)
+        table = read_whole(path)
         index = table.schema.get_field_index(VERSION_COLUMN)
         if index < 0 or not pa.types.is_integer(table.schema.field(index).type):
             raise unreadable(path, f"is not the pinned schema, it has no integer {VERSION_COLUMN}")

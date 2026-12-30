@@ -12,8 +12,8 @@ Three rules have to survive that change, and groups 1, 2 and 4 below are about t
    pages do not decode into a raise before the manifest append. A count taken from the
    footer decodes nothing, so a page that fails to decode is the case that tells the two
    apart.
-2. A sealed partition still reads whole. A batched read trusts footer facts that a
-   whole-table read refuses on, so the verify checks the footer against the schema that
+2. A sealed partition still reads whole. A batched read trusts footer facts that can be
+   wrong while every page decodes, so the verify checks the footer against the schema that
    was written. Without that, a day the loader cannot read would seal and lose its
    segments.
 3. The re-tune's profile is unchanged. A cycle's rows can straddle two batches, so each
@@ -25,10 +25,10 @@ These cover:
    manifests nothing, and leaves the segments, the backup and the ping alone. A zero-row
    seal counts zero over zero batches, and a partition of several row groups counts
    every group.
-2. A footer that renames a column, stores a chunk under the wrong physical type, or
-   declares a chunk one value short raises the same way, though every page decodes and
-   the count matches. The message names the row group that holds the damage, and a
-   chunk's type before its value count.
+2. A footer that renames a column, stores a chunk under the wrong physical type, declares a
+   chunk one value short, or declares one row too few or too many for the file raises the same way,
+   though every page decodes and the count matches. The message names the row group that
+   holds a chunk's damage, and a chunk's type before its value count.
 3. The verify's and the re-tune's peak Arrow memory stay under fixed bounds on a
    400,000-row day, which decoding the whole file at once exceeds by an order of
    magnitude.
@@ -46,6 +46,7 @@ the rules that keep a proxy pool's count honest. A reference read a test takes i
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from datetime import date, datetime, time
 from pathlib import Path
 from types import SimpleNamespace
@@ -334,11 +335,32 @@ def _declare_bid_one_value_short(target: Path) -> None:
     _edit_footer(target, b"\x06", decrement, only_bid_is_short)
 
 
+def _declare_the_file_holds(rows: int) -> Callable[[Path], None]:
+    """Make the footer's own total say ``rows`` for a file whose one row group holds three.
+
+    The total is the field before the list of row groups, so its varint sits between the
+    field headers 0x16 and 0x19. The row group and every chunk keep their three.
+    """
+
+    def declare(edited: bytearray, site: int) -> None:
+        edited[site + 1] = rows * 2
+
+    def only_the_total_is_wrong(metadata: pq.FileMetaData) -> bool:
+        return metadata.num_rows == rows and metadata.row_group(0).num_rows == 3
+
+    def rewrite(target: Path) -> None:
+        _edit_footer(target, b"\x16\x06\x19", declare, only_the_total_is_wrong)
+
+    return rewrite
+
+
 # Each footer rewrite, and the row group size the file is written at before it.
 _FOOTER_REWRITES = {
     "renamed-column": (_rename_occ_symbol, None),
     "chunk-physical-type": (_store_bid_as_float_in_the_last_group, 1),
     "chunk-value-count": (_declare_bid_one_value_short, None),
+    "file-total-low": (_declare_the_file_holds(2), None),
+    "file-total-high": (_declare_the_file_holds(4), None),
 }
 
 
@@ -348,6 +370,8 @@ _FOOTER_REWRITES = {
         ("renamed-column", "column 5 occ_symbox (string) where occ_symbol (string) was written"),
         ("chunk-physical-type", "row group 2 stores bid as FLOAT, but the schema says DOUBLE"),
         ("chunk-value-count", "row group 0 declares 2 values in bid for 3 rows"),
+        ("file-total-low", "the file declares 2 rows, but its row groups declare 3"),
+        ("file-total-high", "the file declares 4 rows, but its row groups declare 3"),
     ],
 )
 def test_a_footer_that_disagrees_with_the_write_raises_and_manifests_nothing(
@@ -364,9 +388,12 @@ def test_a_footer_that_disagrees_with_the_write_raises_and_manifests_nothing(
        finds nothing.
     2. A chunk stored under a physical type the schema does not name is refused by a
        whole-table read.
-    3. A chunk declaring one value short of its row group is refused by a whole-table
-       read. The loader's filtered read decodes in batches and trusts the count, so it
-       checks the same rule after its decode, through ``lake.parquet_footer``.
+    3. A chunk declaring one value short of its row group reads whole with every row under
+       pyarrow 26, because the count falls short only within its last page. The loader's
+       filtered read refuses it after its decode, through ``lake.parquet_footer``.
+    4. A file declaring one row fewer or more than its row groups reads whole with every row through
+       ``pq.read_table``, and ``parquet_footer.read_whole`` refuses it, so no single-minute
+       read could answer from it.
 
     The chunk-type case writes three row groups, because a batched read of a single group
     refuses that chunk on its own.
@@ -403,8 +430,9 @@ def test_each_footer_rewrite_passes_a_batched_count(tmp_path, case):
 
     Without this, a rewrite that also broke a page would pass the footer test for the
     wrong reason, because the count would raise first. A batched read of each rewritten
-    file returns all three rows. A whole-table read refuses the chunk-type and value-count
-    files, and reads the renamed file without ``occ_symbol``.
+    file returns all three rows. A whole-table read refuses the chunk-type file,
+    reads the renamed file without ``occ_symbol``, and reads every value of the value-count
+    file and of the two file-total files.
     """
     rewrite, row_group_size = _FOOTER_REWRITES[case]
     path = tmp_path / "chains.parquet"
@@ -419,8 +447,8 @@ def test_each_footer_rewrite_passes_a_batched_count(tmp_path, case):
         with pytest.raises(OSError, match="ColumnMetaData type does not match"):
             pq.read_table(path, use_threads=False)
     else:
-        with pytest.raises(pa.ArrowInvalid, match="named bid expected length 3 but got length 2"):
-            pq.read_table(path, use_threads=False)
+        written = _chains(3, snap_ts=_snap(DAY, 0))["bid"].to_pylist()
+        assert pq.read_table(path, use_threads=False)["bid"].to_pylist() == written
 
 
 def _reader_of(metadata) -> tuple[SimpleNamespace, pa.Schema]:

@@ -1030,7 +1030,7 @@ def _contained(partition: SealedPartition):
     """Turn any failure reading one partition into :class:`PartitionUnreadable`.
 
     **A column's type is not checked by reading its schema.** Every read here guards its
-    open and its decode, ``pq.read_schema`` and ``pq.read_table`` or, in
+    open and its decode, ``pq.read_schema`` and ``read_whole`` or, in
     :func:`read_entitlement`, a ``ParquetFile`` and its batches. It then hands the columns to
     an Arrow kernel, which raises ``ArrowNotImplementedError`` when a pinned column arrives
     retyped: a ``bid`` the vendor started sending as a string has no ``less_equal`` against a
@@ -1133,14 +1133,14 @@ def read_entitlement(
     would be a different number.
 
     **Every row decoded is counted against the footer's count.** ``iter_batches`` can end early
-    without raising where ``pq.read_table`` raises: a column chunk whose metadata header is
-    damaged ends the stream when that column runs out on a batch boundary, and a row group whose
-    footer count is lowered is read only that far. Either one answered silently, as no rows or
+    without raising. A column chunk whose metadata header is damaged ends the stream when that
+    column runs out on a batch boundary, and a row group whose footer count is lowered is read
+    only that far. Either one answered silently, as no rows or
     as a day short its final row group, and a read of no rows is out of scope rather than
     unreadable. So the read counts every row before any filter and refuses a file whose total
     differs from the file's own ``num_rows``. The sum of the row groups' counts would not do,
     because it reads the same damaged field the stream reads. The price is that a file whose
-    own count alone is damaged, which a whole read answers correctly, is refused. That is the
+    own count alone is damaged, whose rows all decode, is refused. That is the
     check failing closed on a footer that disagrees with its data.
 
     Every failure, at the open, in a batch or in a kernel, reaches the caller as
@@ -1701,6 +1701,8 @@ def read_quote_order(partition: SealedPartition) -> QuoteOrder:
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    from lake.parquet_footer import read_whole
+
     try:
         available = set(pq.read_schema(partition.path).names)
     except Exception as exc:  # noqa: BLE001 - one damaged file must not cost the run
@@ -1712,7 +1714,7 @@ def read_quote_order(partition: SealedPartition) -> QuoteOrder:
     wanted = [ROW_KIND_COLUMN, *(name for name in ORDERED_COLUMNS if name in available)]
 
     try:
-        table = pq.read_table(partition.path, columns=wanted)
+        table = read_whole(partition.path, columns=wanted)
     except Exception as exc:  # noqa: BLE001 - same reason as above
         raise PartitionUnreadable(f"{partition.relative}: {type(exc).__name__}: {exc}") from exc
 
@@ -1838,6 +1840,8 @@ def split_snapshot_counts(
     import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    from lake.parquet_footer import read_whole
+
     try:
         available = set(pq.read_schema(partition.path).names)
     except Exception as exc:  # noqa: BLE001 - one damaged file must not cost the run
@@ -1849,7 +1853,7 @@ def split_snapshot_counts(
     if WINDOW_START in available:
         columns.append(WINDOW_START)
     try:
-        table = pq.read_table(partition.path, columns=columns)
+        table = read_whole(partition.path, columns=columns)
     except Exception as exc:  # noqa: BLE001 - same reason as above
         raise PartitionUnreadable(f"{partition.relative}: {type(exc).__name__}: {exc}") from exc
 

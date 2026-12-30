@@ -143,6 +143,7 @@ from lake import journal
 from lake.alert import REFUSED, Message, Publisher
 from lake.calendar import MARKET_TZ
 from lake.journal import EXTRA_COLUMN, ROW_KIND_COLUMN, ROW_KIND_DATA
+from lake.parquet_footer import read_whole
 from lake.report import ACTION, HEALTHY, INFO, ReportLines
 from lake.schema_versions import (
     SchemaVersionLedger,
@@ -626,7 +627,7 @@ def _batches(
        that does not decode, or as a partition short of the running schema.
     3. Every row decoded is counted, and a total that differs from the footer's
        ``num_rows`` is refused once the stream ends. ``iter_batches`` can end short without
-       raising where ``pq.read_table`` raises, and a short stream reads as a day with no
+       raising, and a short stream reads as a day with no
        retype after the cut, which is the silent failure the fold over every batch exists
        to prevent.
 
@@ -675,7 +676,7 @@ def _null_counts_by_read(partition, surface: str, columns: Sequence[str]) -> dic
     if not columns:
         return {}
     try:
-        table = pq.read_table(partition.path, columns=list(columns))
+        table = read_whole(partition.path, columns=columns)
     except Exception as exc:  # noqa: BLE001 - pyarrow raises several unrelated types
         raise DriftUnreadable(f"{partition.relative} did not read: {exc}") from exc
     return {name: table.column(name).null_count for name in table.column_names}

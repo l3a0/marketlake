@@ -389,7 +389,7 @@ def test_an_os_error_from_the_read_is_not_folded(reader, target, monkeypatch):
     _write(_table(reader.columns), target)
     raised = OSError("Corrupt snappy compressed data")
 
-    def corrupt(path):
+    def corrupt(path, columns=None):
         raise raised
 
     monkeypatch.setattr(pq, "read_table", corrupt)
@@ -416,7 +416,7 @@ def test_anything_else_the_read_raises_is_unreadable(reader, target, monkeypatch
     """A bit flip raised each of these, and none is the ``ValueError`` the old fold caught."""
     _write(_table(reader.columns), target)
 
-    def flipped(path):
+    def flipped(path, columns=None):
         raise error
 
     monkeypatch.setattr(pq, "read_table", flipped)

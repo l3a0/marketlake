@@ -321,7 +321,7 @@ from lake.config import load_config
 from lake.extra_projection import EXTRA_COLUMN, ExtraProjection, project_extra
 from lake.manifest import latest_quarantine_by_check, withholding
 from lake.occ_mapping import instruments_holding
-from lake.parquet_footer import count_disagreement
+from lake.parquet_footer import count_disagreement, read_whole
 from lake.paths import (
     BARS,
     CHAINS,
@@ -2303,7 +2303,8 @@ def _read(
     constant ``_READ_BATCH_ROWS`` rather than a keyword for the same reason, because the
     recorder that replaces this takes no such keyword.
 
-    A read given no ``filters`` is ``pq.read_table``. A read given ``filters`` decodes
+    A read given no ``filters`` is ``parquet_footer.read_whole``, which is ``pq.read_table``
+    and a check that it returned as many rows as the file counts. A read given ``filters`` decodes
     ``_READ_BATCH_ROWS`` rows at a time with ``ParquetFile.iter_batches`` and filters each
     batch before the next, so its peak follows the batch rather than the row group,
     marketlake #669. ``iter_batches`` takes no filter and prunes nothing, so the read
@@ -2342,9 +2343,9 @@ def _read(
        rebuilt ``OSError`` drops ``errno`` and ``filename``, which nothing in ``src/lake``
        reads.
     4. After the decode, the read checks the footer and counts the rows, and raises
-       ``ArrowInvalid`` when either disagrees. ``iter_batches`` trusts two footer counts
-       that ``pq.read_table`` cross-checks, and a flipped byte that lowers either one makes
-       it return a short table, or torn rows, with no error.
+       ``ArrowInvalid`` when either disagrees. ``iter_batches`` trusts two footer counts,
+       and a flipped byte that lowers either one makes it return a short table, or torn
+       rows, with no error.
 
        1. Each kept row group's ``num_rows`` must equal the ``num_values`` of every flat
           column the read decodes. ``_check_row_counts`` checks this through
@@ -2356,9 +2357,9 @@ def _read(
        Both run after the decode, not before it. Reading a chunk's metadata from a footer
        whose level histogram is damaged throws a C++ exception nothing catches, and the
        process aborts. On those files the decode itself raises ``OSError`` first, as
-       ``pq.read_table`` does. One class moves: a lowered ``num_values`` that
-       ``pq.read_table`` sometimes refused with ``OSError`` raises ``ArrowInvalid`` here,
-       the class it raises for the commoner case of a count of zero.
+       ``pq.read_table`` does. A lowered ``num_values`` raises ``ArrowInvalid`` here. A
+       whole read under pyarrow 26 returns every row when the count falls short only within
+       the chunk's last page.
     5. A filter names only columns the read returns. A batch holds only the columns it
        decoded, so a filter on any other column raises ``ArrowInvalid``. A named column the
        file lacks, or holds twice, raises ``ArrowInvalid`` too, as ``pq.read_table`` does,
@@ -2394,7 +2395,7 @@ def _read(
        its third ``_read`` call broke the tests whose recorder counts two calls.
     """
     if filters is None:
-        return pq.read_table(path, columns=columns)
+        return read_whole(path, columns=columns)
     with pa.OSFile(str(path)) as handle:
         try:
             parquet = pq.ParquetFile(handle)
@@ -2487,9 +2488,10 @@ def _check_row_counts(
     ``lake.parquet_footer`` states the rule, and compaction checks it over every row group
     at seal. This checks it again at read time, so damage after the seal cannot return a
     short table. Only the kept groups and the columns the read decodes are compared, so
-    damage the read never touches refuses nothing. The file's own total is not compared.
-    Pruning means the read never sums every group, and a damaged total changes no row a
-    read returns. A column is named from the schema, because a damaged chunk's
+    damage the read never touches refuses nothing. The file's own total is not compared
+    here. Pruning means the read never sums every group, and a damaged total changes no row
+    this read returns. ``parquet_footer.read_whole``, which answers a read with no filter,
+    does compare it. A column is named from the schema, because a damaged chunk's
     ``path_in_schema`` can read as empty.
     """
     leaves = [

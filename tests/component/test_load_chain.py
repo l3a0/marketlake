@@ -68,6 +68,7 @@ from tests.support.config import write_config
 from tests.support.config_guard import is_protected
 from tests.support.lake import FixtureLake, sample_chains_table
 from tests.support.memory import measured
+from tests.support.parquet_damage import row_group_rows
 
 # The full session and the half day. Both are real sessions on the exchange calendar,
 # though nothing in the loader reads one.
@@ -1487,34 +1488,6 @@ def test_a_column_that_decodes_short_refuses_the_read(fixture_lake: FixtureLake)
     assert "its column occ_symbol holds 0 values" in str(caught.value)
 
 
-def _compact_i64(value: int) -> bytes:
-    """``value`` as Thrift's compact protocol writes a 64-bit integer: zigzag, then varint."""
-    value = (value << 1) ^ (value >> 63)
-    out = bytearray()
-    while value >= 0x80:
-        out.append(value & 0x7F | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def _row_group_rows(raw: bytes, group: int, rows: int) -> bytes:
-    """The footer with row group ``group``'s ``num_rows`` written as ``rows``.
-
-    A row group's footer entry writes ``total_byte_size`` and then ``num_rows``, each
-    behind the field header ``0x16``. Matching both values finds the one group. The file's
-    own total and every column chunk's ``num_values`` keep the true count.
-    """
-    held = pq.ParquetFile(pa.BufferReader(raw)).metadata.row_group(group)
-    lead = b"\x16" + _compact_i64(held.total_byte_size) + b"\x16"
-    old, new = _compact_i64(held.num_rows), _compact_i64(rows)
-    assert len(old) == len(new)
-    footer = len(raw) - 8 - int.from_bytes(raw[-8:-4], "little")
-    assert raw.count(lead + old, footer) == 1
-    at = raw.index(lead + old, footer) + len(lead)
-    return raw[:at] + new + raw[at + len(old) :]
-
-
 @pytest.mark.parametrize(
     ("group", "counts"), [(2, [4, 4, 3, 2]), (3, [4, 4, 4, 1])], ids=["first-kept", "last-kept"]
 )
@@ -1525,25 +1498,26 @@ def test_a_row_group_whose_row_count_was_lowered_refuses_the_read(
 
     The full session is written four rows to a group, so its option close sits in the third
     group and the fourth. Lowering either kept group's ``num_rows`` by one leaves every
-    column's ``num_values`` and the file's total as they were. Reading the file whole still
-    returns every row. A batched read decodes the group one row short and raises nothing,
-    so it would drop the call from the close of record, and a count of the rows decoded
-    agrees with the damaged field it reads. The read compares the two counts in the footer
-    once the decode is done.
+    column's ``num_values`` and the file's total as they were. A whole read and a batched
+    read both decode the group one row short and raise nothing, so either would drop the
+    call from the close of record, and a count of the rows decoded agrees with the damaged
+    field it reads. The filtered read compares the two counts in the footer once the decode
+    is done. The unfiltered read compares its rows with the file's total.
 
-    The 09:30 minute keeps only the first two groups, so its read answers as before.
+    The 09:30 minute keeps only the first two groups, and is refused as well. Its resolve
+    pass reads two columns of every group whole, and a pass that came back short could call a
+    captured minute absent.
     """
     fixture_lake.with_chains("SPY", FULL_DAY, sample_chains_table(FULL_ROWS), row_group_size=4)
     fixture_lake.with_reference("schema_versions", _ledger_table())
     root = fixture_lake.build()
     path = root / FULL_PARTITION
-    opening = load_chain("SPY", FULL_DAY, "09:30", lake_root=root)
     held = counts[group] + 1
-    path.write_bytes(_row_group_rows(path.read_bytes(), group, counts[group]))
+    path.write_bytes(row_group_rows(path.read_bytes(), group, counts[group]))
     metadata = pq.ParquetFile(path).metadata
     assert [metadata.row_group(i).num_rows for i in range(metadata.num_row_groups)] == counts
     assert metadata.num_rows == len(FULL_ROWS)
-    assert pq.read_table(path).num_rows == len(FULL_ROWS)
+    assert pq.read_table(path).num_rows == len(FULL_ROWS) - 1
     batches = pq.ParquetFile(path).iter_batches(row_groups=[group])
     assert sum(batch.num_rows for batch in batches) == counts[group]
 
@@ -1556,7 +1530,8 @@ def test_a_row_group_whose_row_count_was_lowered_refuses_the_read(
         caught.value
     )
     assert f"holds {held} values" in str(caught.value)
-    assert load_chain("SPY", FULL_DAY, "09:30", lake_root=root).equals(opening)
+    with pytest.raises(pa.ArrowInvalid, match=f"counts {len(FULL_ROWS)} rows, and 13 decoded"):
+        load_chain("SPY", FULL_DAY, "09:30", lake_root=root)
 
 
 def test_a_list_column_does_not_refuse_a_healthy_read(tmp_path: Path):

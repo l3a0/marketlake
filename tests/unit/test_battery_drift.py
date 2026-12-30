@@ -1063,7 +1063,7 @@ def _early_retype(root: Path) -> SealedPartition:
 def test_a_stream_cut_short_is_unreadable_and_leaves_nothing_in_the_fold(
     tmp_path: Path, monkeypatch
 ):
-    """``iter_batches`` can end short without raising where ``pq.read_table`` raises.
+    """``iter_batches`` can end short without raising.
 
     Answered silently, the day reads as one with no retype after the cut. So every decoded
     row is counted against the footer's, and a partition that comes up short is refused. Its
