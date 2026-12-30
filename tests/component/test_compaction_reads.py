@@ -334,11 +334,28 @@ def _declare_bid_one_value_short(target: Path) -> None:
     _edit_footer(target, b"\x06", decrement, only_bid_is_short)
 
 
+def _declare_the_file_one_row_short(target: Path) -> None:
+    """Make the footer's own total say two rows for a file whose one row group holds three.
+
+    The total is the field before the list of row groups, so its varint sits between the
+    field headers 0x16 and 0x19. The row group and every chunk keep their three.
+    """
+
+    def decrement(edited: bytearray, site: int) -> None:
+        edited[site + 1] = 4
+
+    def only_the_total_is_short(metadata: pq.FileMetaData) -> bool:
+        return metadata.num_rows == 2 and metadata.row_group(0).num_rows == 3
+
+    _edit_footer(target, b"\x16\x06\x19", decrement, only_the_total_is_short)
+
+
 # Each footer rewrite, and the row group size the file is written at before it.
 _FOOTER_REWRITES = {
     "renamed-column": (_rename_occ_symbol, None),
     "chunk-physical-type": (_store_bid_as_float_in_the_last_group, 1),
     "chunk-value-count": (_declare_bid_one_value_short, None),
+    "file-total": (_declare_the_file_one_row_short, None),
 }
 
 
@@ -348,6 +365,7 @@ _FOOTER_REWRITES = {
         ("renamed-column", "column 5 occ_symbox (string) where occ_symbol (string) was written"),
         ("chunk-physical-type", "row group 2 stores bid as FLOAT, but the schema says DOUBLE"),
         ("chunk-value-count", "row group 0 declares 2 values in bid for 3 rows"),
+        ("file-total", "the file declares 2 rows, but its row groups declare 3"),
     ],
 )
 def test_a_footer_that_disagrees_with_the_write_raises_and_manifests_nothing(

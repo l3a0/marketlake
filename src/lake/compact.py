@@ -401,7 +401,7 @@ def _schema_difference(found: pa.Schema, written: pa.Schema) -> str:
 def _footer_disagreement(reader: pq.ParquetFile, written: pa.Schema) -> str | None:
     """Where the re-read file's footer disagrees with what was written, or None.
 
-    A batched read decodes every page, but it trusts three footer facts that can be wrong
+    A batched read decodes every page, but it trusts four footer facts that can be wrong
     while every page still decodes and the count still matches.
 
     1. The schema. Any read returns whatever schema the footer names, so a renamed or
@@ -414,8 +414,11 @@ def _footer_disagreement(reader: pq.ParquetFile, written: pa.Schema) -> str | No
        of the two is wrong, and no read of the file can tell which. The loader's filtered
        read refuses such a file after its decode, so a day sealed with one could not be
        read back. The rule lives in ``lake.parquet_footer``, which both call.
+    4. The file's own row count. ``parquet_footer.read_whole`` refuses a file whose total
+       disagrees with the rows it decoded, so a day sealed with a wrong total could not be
+       read back whole.
 
-    All three are metadata, so checking them decodes nothing. The chunk's statistics are
+    All four are metadata, so checking them decodes nothing. The chunk's statistics are
     never read here, because reading them from a chunk with the wrong type aborts the
     process.
     """
@@ -439,6 +442,9 @@ def _footer_disagreement(reader: pq.ParquetFile, written: pa.Schema) -> str | No
                     f"row group {i} declares {disagreement.values} values in "
                     f"{column.path_in_schema} for {disagreement.rows} rows"
                 )
+    rows = sum(metadata.row_group(i).num_rows for i in range(metadata.num_row_groups))
+    if metadata.num_rows != rows:
+        return f"the file declares {metadata.num_rows} rows, but its row groups declare {rows}"
     return None
 
 
