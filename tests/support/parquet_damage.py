@@ -50,3 +50,20 @@ def column_values(raw: bytes, column: str, values: int) -> bytes:
     assert raw.count(lead + old, footer) == 1
     at = raw.index(lead + old, footer) + len(lead)
     return raw[:at] + new + raw[at + len(old) :]
+
+
+def file_rows(raw: bytes, rows: int) -> bytes:
+    """The footer with the file's own ``num_rows`` written as ``rows``.
+
+    The total sits between the field headers ``0x16`` and ``0x19``, which opens the list of
+    row groups. The same bytes can occur again inside a row group, and the total comes before
+    them all, so the first match is the one. Every row group and column chunk keeps its count.
+    """
+    held = pq.ParquetFile(pa.BufferReader(raw)).metadata.num_rows
+    old, new = compact_i64(held), compact_i64(rows)
+    assert len(old) == len(new)
+    footer = len(raw) - 8 - int.from_bytes(raw[-8:-4], "little")
+    at = raw.index(b"\x16" + old + b"\x19", footer) + 1
+    damaged = raw[:at] + new + raw[at + len(old) :]
+    assert pq.read_metadata(pa.BufferReader(damaged)).num_rows == rows
+    return damaged

@@ -26,7 +26,7 @@ import lake
 from lake import parquet_footer
 from lake.parquet_footer import CountDisagreement, count_disagreement, read_whole
 from lake.security_master import MasterUnreadable, SecurityMaster
-from tests.support.parquet_damage import column_values, row_group_rows
+from tests.support.parquet_damage import column_values, file_rows, row_group_rows
 
 
 def fake_footer(
@@ -110,6 +110,17 @@ def test_a_group_that_counts_one_row_short_is_refused(tmp_path: Path, group: int
     assert str(caught.value) == f"{path}: the file's metadata counts 20 rows, and 19 decoded"
 
 
+@pytest.mark.parametrize("total", [19, 21], ids=["low", "high"])
+def test_a_file_whose_own_total_is_wrong_is_refused(tmp_path: Path, total: int):
+    """Every row decodes, and the read refuses all the same, because the footer is damaged."""
+    path = _two_groups(tmp_path / "t.parquet")
+    path.write_bytes(file_rows(path.read_bytes(), total))
+    assert pq.read_table(path).equals(TABLE)
+
+    with pytest.raises(pa.ArrowInvalid, match=f"counts {total} rows, and 20 decoded"):
+        read_whole(path)
+
+
 @pytest.mark.parametrize("columns", [["n"], ["n", "s"]], ids=["one-column", "two-columns"])
 def test_a_column_whose_count_drops_whole_pages_is_refused(tmp_path: Path, columns):
     """A chunk's value count lowered past its last page is refused, alone or beside another.
@@ -127,23 +138,24 @@ def test_a_column_whose_count_drops_whole_pages_is_refused(tmp_path: Path, colum
         read_whole(path, columns=columns)
 
 
+@pytest.mark.parametrize("step", ["read_table", "read_metadata"])
 @pytest.mark.parametrize("gone", [False, True], ids=["replaced", "removed"])
 def test_a_file_replaced_or_removed_during_the_read_answers_from_the_one_opened(
-    tmp_path: Path, monkeypatch, gone
+    tmp_path: Path, monkeypatch, step: str, gone: bool
 ):
     """The rows and the total come from one open, so a writer's rename cannot split them."""
     path = _two_groups(tmp_path / "t.parquet")
     pq.write_table(pa.concat_tables([TABLE, TABLE]), tmp_path / "new.parquet")
-    real = pq.read_metadata
+    real = getattr(pq, step)
 
-    def after_the_writer(where):
+    def after_the_writer(*args, **kwargs):
         if gone:
             path.unlink()
         else:
             (tmp_path / "new.parquet").replace(path)
-        return real(where)
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(parquet_footer.pq, "read_metadata", after_the_writer)
+    monkeypatch.setattr(parquet_footer.pq, step, after_the_writer)
 
     assert read_whole(path).equals(TABLE)
 
