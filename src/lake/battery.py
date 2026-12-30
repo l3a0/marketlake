@@ -1133,9 +1133,9 @@ def read_entitlement(
     would be a different number.
 
     **Every row decoded is counted against the footer's count.** ``iter_batches`` can end early
-    without raising where ``pq.read_table`` raises: a column chunk whose metadata header is
-    damaged ends the stream when that column runs out on a batch boundary, and a row group whose
-    footer count is lowered is read only that far. Either one answered silently, as no rows or
+    without raising. A column chunk whose metadata header is damaged ends the stream when that
+    column runs out on a batch boundary, and a row group whose footer count is lowered is read
+    only that far. Either one answered silently, as no rows or
     as a day short its final row group, and a read of no rows is out of scope rather than
     unreadable. So the read counts every row before any filter and refuses a file whose total
     differs from the file's own ``num_rows``. The sum of the row groups' counts would not do,

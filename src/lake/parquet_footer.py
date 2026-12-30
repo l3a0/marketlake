@@ -19,11 +19,19 @@ Two callers check that rule, and neither imports the other, which is why it live
 
 The file also records its own ``num_rows``, the total over every group. The second rule is
 that a whole read decodes that many rows. ``read_whole`` makes the read and checks it, and
-every read of a whole file in ``src/lake`` goes through it. pyarrow 25 sized a whole read by
-the values each chunk held, so a lowered group ``num_rows`` cost it nothing. pyarrow 26 sizes
-it by the group's ``num_rows`` and answers a row short with no error
-(https://github.com/apache/arrow/issues/51361). A reference table is read whole, changed and
-rewritten, so a row missed there would be gone from the next file.
+every read of a whole file that ``src/lake`` makes with pyarrow goes through it. The
+dashboard's DuckDB queries do not. ``pq.read_table`` alone answers short, with no error, on
+two kinds of damage.
+
+1. A lowered group ``num_rows``. pyarrow 26 sizes the read by it, where pyarrow 25 sized it
+   by the values each chunk held and returned every row
+   (https://github.com/apache/arrow/issues/51361).
+2. A chunk's ``num_values`` lowered past its last page, when that column is read alone. Read
+   beside other columns, it raises. A count lowered within the last page costs nothing under
+   pyarrow 26, which returns the whole page.
+
+A reference table is read whole, changed and rewritten, so a row missed there would be gone
+from the next file.
 
 Neither rule reads a chunk's statistics, because reading them from a chunk whose physical
 type disagrees with the schema aborts the process.
@@ -72,21 +80,26 @@ def count_disagreement(
 def read_whole(path: Path | str, *, columns: Sequence[str] | None = None) -> pa.Table:
     """Every row of the file at ``path``, or ``ArrowInvalid`` where its footer disagrees.
 
-    The read is ``pq.read_table``, and whatever it raises passes through untouched. The
-    price is that a file whose own total alone is damaged, whose rows all decode, is refused.
-    That is the check failing closed on a footer that disagrees with its data, as
-    ``battery.read_entitlement`` does.
+    The read is ``pq.read_table``. The price is that a file whose own total alone is damaged,
+    whose rows all decode, is refused. That is the check failing closed on a footer that
+    disagrees with its data, as ``battery.read_entitlement`` does.
 
-    The footer is opened again after the decode, so a file replaced between the two opens
-    would disagree with itself. Every writer replaces a file in one rename, so a second
-    attempt reads one file both times, and only a disagreement that repeats is refused.
+    The file is opened once, so the rows and the total come from the same file even when a
+    writer replaces or removes it during the read. An error over an open handle says
+    ``<Buffer>`` where the path belongs, so that error is raised again with the path, worded
+    as ``pq.read_table`` words it when given the path. Any other error passes through untouched.
     """
     wanted = None if columns is None else list(columns)
-    for _ in range(2):
-        table = pq.read_table(path, columns=wanted)
-        rows = pq.read_metadata(path).num_rows
-        if table.num_rows == rows:
-            return table
-    raise pa.ArrowInvalid(
-        f"{path}: the file's metadata counts {rows} rows, and {table.num_rows} decoded"
-    )
+    with pa.OSFile(str(path)) as handle:
+        try:
+            table = pq.read_table(handle, columns=wanted)
+            rows = pq.read_metadata(handle).num_rows
+        except (pa.ArrowInvalid, OSError) as exc:
+            if "<Buffer>" not in str(exc):
+                raise
+            raise type(exc)(str(exc).replace("<Buffer>", str(path))) from exc
+    if table.num_rows != rows:
+        raise pa.ArrowInvalid(
+            f"{path}: the file's metadata counts {rows} rows, and {table.num_rows} decoded"
+        )
+    return table

@@ -411,9 +411,9 @@ def _footer_disagreement(reader: pq.ParquetFile, written: pa.Schema) -> str | No
        disagrees with the schema, and a filtered read, which decodes the chunk's
        statistics by that type, can hang on it or abort the process.
     3. Each column chunk's value count. A count that disagrees with its row group means one
-       of the two is wrong, and no read of the file can tell which. The loader's filtered
-       read refuses such a file after its decode, so a day sealed with one could not be
-       read back. The rule lives in ``lake.parquet_footer``, which both call.
+       of the two is wrong. The loader's filtered read refuses such a file after its decode,
+       so a day sealed with one could not be read back. The rule lives in
+       ``lake.parquet_footer``, which both call.
     4. The file's own row count. ``parquet_footer.read_whole`` refuses a file whose total
        disagrees with the rows it decoded, so a day sealed with a wrong total could not be
        read back whole.

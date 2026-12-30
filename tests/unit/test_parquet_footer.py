@@ -26,7 +26,7 @@ import lake
 from lake import parquet_footer
 from lake.parquet_footer import CountDisagreement, count_disagreement, read_whole
 from lake.security_master import MasterUnreadable, SecurityMaster
-from tests.support.parquet_damage import row_group_rows
+from tests.support.parquet_damage import column_values, row_group_rows
 
 
 def fake_footer(
@@ -110,21 +110,58 @@ def test_a_group_that_counts_one_row_short_is_refused(tmp_path: Path, group: int
     assert str(caught.value) == f"{path}: the file's metadata counts 20 rows, and 19 decoded"
 
 
-def test_a_file_replaced_between_the_two_opens_reads_as_the_new_file(tmp_path: Path, monkeypatch):
-    """A writer's rename between the decode and the footer is not damage, so the read runs again."""
+@pytest.mark.parametrize("columns", [["n"], ["n", "s"]], ids=["one-column", "two-columns"])
+def test_a_column_whose_count_drops_whole_pages_is_refused(tmp_path: Path, columns):
+    """A chunk's value count lowered past its last page is refused, alone or beside another.
+
+    Read alone, the column comes back short with no error, so ``read_whole`` is what refuses
+    it. Read beside a whole column, pyarrow raises on the two lengths itself.
+    """
+    path = tmp_path / "t.parquet"
+    pq.write_table(pa.table({"n": [n % 7 for n in range(50_000)], "s": ["x"] * 50_000}), path)
+    path.write_bytes(column_values(path.read_bytes(), "n", 30_000))
+    if columns == ["n"]:
+        assert pq.read_table(path, columns=columns).num_rows == 40_000
+
+    with pytest.raises(pa.ArrowInvalid, match="40000"):
+        read_whole(path, columns=columns)
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["replaced", "removed"])
+def test_a_file_replaced_or_removed_during_the_read_answers_from_the_one_opened(
+    tmp_path: Path, monkeypatch, gone
+):
+    """The rows and the total come from one open, so a writer's rename cannot split them."""
     path = _two_groups(tmp_path / "t.parquet")
-    grown = pa.concat_tables([TABLE, TABLE])
+    pq.write_table(pa.concat_tables([TABLE, TABLE]), tmp_path / "new.parquet")
     real = pq.read_metadata
 
-    def replaced_first(where):
-        if real(where).num_rows == TABLE.num_rows:
-            pq.write_table(grown, tmp_path / "new.parquet")
+    def after_the_writer(where):
+        if gone:
+            path.unlink()
+        else:
             (tmp_path / "new.parquet").replace(path)
         return real(where)
 
-    monkeypatch.setattr(parquet_footer.pq, "read_metadata", replaced_first)
+    monkeypatch.setattr(parquet_footer.pq, "read_metadata", after_the_writer)
 
-    assert read_whole(path).equals(grown)
+    assert read_whole(path).equals(TABLE)
+
+
+def test_an_error_names_the_file_as_pyarrow_names_it(tmp_path: Path):
+    """An error over an open handle says ``<Buffer>``, and the report prints only the message."""
+    path = tmp_path / "t.parquet"
+    path.write_bytes(b"not a parquet file")
+    with pytest.raises(pa.ArrowInvalid) as given_the_path:
+        pq.read_table(path)
+
+    with pytest.raises(pa.ArrowInvalid) as caught:
+        read_whole(path)
+
+    assert str(path) in str(caught.value)
+    assert str(caught.value) == str(given_the_path.value)
+    with pytest.raises(FileNotFoundError, match="gone.parquet"):
+        read_whole(tmp_path / "gone.parquet")
 
 
 def test_a_reference_table_short_a_row_is_unreadable_rather_than_short(tmp_path: Path):
@@ -146,8 +183,11 @@ def test_a_reference_table_short_a_row_is_unreadable_rather_than_short(tmp_path:
 def test_every_whole_file_read_goes_through_the_checked_one():
     """``pq.read_table`` anywhere else would answer a damaged file short with no error.
 
-    A row-group read sizes a column the same way, so it is looked for too. A batched read,
-    ``iter_batches``, has checks of its own at each caller.
+    A row-group read sizes a column the same way, so it is looked for too. ``ParquetFile.read``
+    and a dataset's ``to_table`` do as well, and this looks for neither, because ``read`` and
+    ``to_table`` are also names of the lake's own methods. A batched read, ``iter_batches``,
+    has checks of its own at each caller but one. ``compact.window_profile`` has none, and
+    what it feeds, the chain plan, can be rebuilt.
     """
     unchecked = {"read_table", "read_row_group", "read_row_groups", "read_pandas"}
     found = []

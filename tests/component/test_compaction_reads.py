@@ -12,8 +12,8 @@ Three rules have to survive that change, and groups 1, 2 and 4 below are about t
    pages do not decode into a raise before the manifest append. A count taken from the
    footer decodes nothing, so a page that fails to decode is the case that tells the two
    apart.
-2. A sealed partition still reads whole. A batched read trusts footer facts that a
-   whole-table read refuses on, so the verify checks the footer against the schema that
+2. A sealed partition still reads whole. A batched read trusts footer facts that can be
+   wrong while every page decodes, so the verify checks the footer against the schema that
    was written. Without that, a day the loader cannot read would seal and lose its
    segments.
 3. The re-tune's profile is unchanged. A cycle's rows can straddle two batches, so each
@@ -25,10 +25,10 @@ These cover:
    manifests nothing, and leaves the segments, the backup and the ping alone. A zero-row
    seal counts zero over zero batches, and a partition of several row groups counts
    every group.
-2. A footer that renames a column, stores a chunk under the wrong physical type, or
-   declares a chunk one value short raises the same way, though every page decodes and
-   the count matches. The message names the row group that holds the damage, and a
-   chunk's type before its value count.
+2. A footer that renames a column, stores a chunk under the wrong physical type, declares a
+   chunk one value short, or declares the whole file one row short raises the same way,
+   though every page decodes and the count matches. The message names the row group that
+   holds a chunk's damage, and a chunk's type before its value count.
 3. The verify's and the re-tune's peak Arrow memory stay under fixed bounds on a
    400,000-row day, which decoding the whole file at once exceeds by an order of
    magnitude.
@@ -382,9 +382,12 @@ def test_a_footer_that_disagrees_with_the_write_raises_and_manifests_nothing(
        finds nothing.
     2. A chunk stored under a physical type the schema does not name is refused by a
        whole-table read.
-    3. A chunk declaring one value short of its row group reads whole with every row since
-       pyarrow 26, which no longer sizes a column by that count. The loader's filtered
-       read refuses it after its decode, through ``lake.parquet_footer``.
+    3. A chunk declaring one value short of its row group reads whole with every row under
+       pyarrow 26, because the count falls short only within its last page. The loader's
+       filtered read refuses it after its decode, through ``lake.parquet_footer``.
+    4. A file declaring one row short of its row groups reads whole with every row through
+       ``pq.read_table``, and ``parquet_footer.read_whole`` refuses it, so no single-minute
+       read could answer from it.
 
     The chunk-type case writes three row groups, because a batched read of a single group
     refuses that chunk on its own.
@@ -423,7 +426,7 @@ def test_each_footer_rewrite_passes_a_batched_count(tmp_path, case):
     wrong reason, because the count would raise first. A batched read of each rewritten
     file returns all three rows. A whole-table read refuses the chunk-type file,
     reads the renamed file without ``occ_symbol``, and reads every value of the value-count
-    file, so no read of that one says its footer is damaged.
+    file and of the file-total file.
     """
     rewrite, row_group_size = _FOOTER_REWRITES[case]
     path = tmp_path / "chains.parquet"

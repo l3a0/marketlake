@@ -2357,9 +2357,9 @@ def _read(
        Both run after the decode, not before it. Reading a chunk's metadata from a footer
        whose level histogram is damaged throws a C++ exception nothing catches, and the
        process aborts. On those files the decode itself raises ``OSError`` first, as
-       ``pq.read_table`` does. A lowered ``num_values`` raises ``ArrowInvalid`` here, where
-       a whole read under pyarrow 26 returns every row, because it no longer sizes a column
-       by that count.
+       ``pq.read_table`` does. A lowered ``num_values`` raises ``ArrowInvalid`` here. A
+       whole read under pyarrow 26 returns every row when the count falls short only within
+       the chunk's last page.
     5. A filter names only columns the read returns. A batch holds only the columns it
        decoded, so a filter on any other column raises ``ArrowInvalid``. A named column the
        file lacks, or holds twice, raises ``ArrowInvalid`` too, as ``pq.read_table`` does,
@@ -2488,9 +2488,10 @@ def _check_row_counts(
     ``lake.parquet_footer`` states the rule, and compaction checks it over every row group
     at seal. This checks it again at read time, so damage after the seal cannot return a
     short table. Only the kept groups and the columns the read decodes are compared, so
-    damage the read never touches refuses nothing. The file's own total is not compared.
-    Pruning means the read never sums every group, and a damaged total changes no row a
-    read returns. A column is named from the schema, because a damaged chunk's
+    damage the read never touches refuses nothing. The file's own total is not compared
+    here. Pruning means the read never sums every group, and a damaged total changes no row
+    this read returns. ``parquet_footer.read_whole``, which answers a read with no filter,
+    does compare it. A column is named from the schema, because a damaged chunk's
     ``path_in_schema`` can read as empty.
     """
     leaves = [

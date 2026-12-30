@@ -32,3 +32,21 @@ def row_group_rows(raw: bytes, group: int, rows: int) -> bytes:
     assert raw.count(lead + old, footer) == 1
     at = raw.index(lead + old, footer) + len(lead)
     return raw[:at] + new + raw[at + len(old) :]
+
+
+def column_values(raw: bytes, column: str, values: int) -> bytes:
+    """The footer with ``column``'s ``num_values`` written as ``values``.
+
+    A column chunk's entry writes its path, then its codec behind the field header ``0x15``,
+    then ``num_values`` behind ``0x16``. The file must hold one row group written with Snappy,
+    which is codec 1. The row group and the file keep the true count.
+    """
+    metadata = pq.ParquetFile(pa.BufferReader(raw)).metadata
+    index = metadata.schema.names.index(column)
+    lead = column.encode() + b"\x15\x02\x16"
+    old, new = compact_i64(metadata.row_group(0).column(index).num_values), compact_i64(values)
+    assert len(old) == len(new)
+    footer = len(raw) - 8 - int.from_bytes(raw[-8:-4], "little")
+    assert raw.count(lead + old, footer) == 1
+    at = raw.index(lead + old, footer) + len(lead)
+    return raw[:at] + new + raw[at + len(old) :]
