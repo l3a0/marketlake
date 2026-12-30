@@ -192,22 +192,44 @@ def test_a_reference_table_short_a_row_is_unreadable_rather_than_short(tmp_path:
         SecurityMaster.read(path)
 
 
+def _names_used_in_src() -> dict[str, set[str]]:
+    """Every attribute, imported name and imported module in ``src/lake``, by file."""
+    used = {}
+    for path in sorted(Path(lake.__file__).parent.rglob("*.py")):
+        names = used.setdefault(path.name, set())
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute):
+                names.add(node.attr)
+            elif isinstance(node, ast.alias):
+                names.add(node.name)
+    return used
+
+
 def test_every_whole_file_read_goes_through_the_checked_one():
     """``pq.read_table`` anywhere else would answer a damaged file short with no error.
 
-    A row-group read sizes a column the same way, so it is looked for too. ``ParquetFile.read``
-    and a dataset's ``to_table`` do as well, and this looks for neither, because ``read`` and
-    ``to_table`` are also names of the lake's own methods. A batched read, ``iter_batches``,
-    has checks of its own at each caller but one. ``compact.window_profile`` has none, and
-    what it feeds, the chain plan, can be rebuilt.
+    A row-group read sizes a column the same way, so it is looked for too.
     """
     unchecked = {"read_table", "read_row_group", "read_row_groups", "read_pandas"}
-    found = []
-    for path in sorted(Path(lake.__file__).parent.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            name = node.attr if isinstance(node, ast.Attribute) else None
-            if isinstance(node, ast.alias):
-                name = node.name
-            if name in unchecked:
-                found.append(path.name)
+    found = [name for name, used in _names_used_in_src().items() if used & unchecked]
     assert found == ["parquet_footer.py"]
+
+
+def test_the_files_that_open_parquet_another_way_are_the_ones_checked_here():
+    """A new file that opens Parquet with one of these has to be read before it joins the list.
+
+    ``ParquetFile.read``, ``ParquetDataset.read`` and a dataset's ``to_table`` come back short
+    on a lowered group count as ``pq.read_table`` does, and no search can tell a ``read`` from
+    any other. So this pins the files that open one. None of them calls those three. Each
+    streams batches with ``iter_batches`` and counts them itself, except
+    ``compact.window_profile``, which counts nothing and feeds only the chain plan, which can
+    be rebuilt.
+    """
+    openers = {"ParquetFile", "ParquetDataset", "pyarrow.dataset", "dataset"}
+    found = {name: used & openers for name, used in _names_used_in_src().items() if used & openers}
+    assert found == {
+        "battery.py": {"ParquetFile"},
+        "battery_drift.py": {"ParquetFile"},
+        "compact.py": {"ParquetFile"},
+        "loader.py": {"ParquetFile", "pyarrow.dataset"},
+    }
