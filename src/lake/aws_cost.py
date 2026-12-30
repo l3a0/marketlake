@@ -116,6 +116,7 @@ import pyarrow.parquet as pq
 from lake.calendar import MARKET_TZ
 from lake.config import BucketTarget, Config, parse_backup_target
 from lake.manifest import read_manifest
+from lake.parquet_footer import read_whole
 from lake.paths import AWS_COST_DIR, CHAINS, DATE_PREFIX, REPORTS_DIR, parse_partition_rel
 from lake.report import ACTION, INFO
 
@@ -328,7 +329,7 @@ def _normalized(path: Path) -> pa.Table | None:
     names = set(metadata.schema.to_arrow_schema().names)
     if any(name not in names for name in COLUMNS):
         raise CostReadRefused("a data file lacks a column the figures read")
-    raw = pq.read_table(path, columns=list(COLUMNS))
+    raw = read_whole(path, columns=COLUMNS)
     return pa.table(
         {
             "day": _utc_day(raw[START]),

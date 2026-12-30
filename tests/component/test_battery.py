@@ -2815,7 +2815,7 @@ def test_a_column_chunk_that_lost_its_metadata_is_unreadable(lake: Path, groups:
     every-group case, which ``judge`` reports as out of scope rather than unreadable.
 
     ``ColumnChunk`` writes ``file_offset`` (field 2) as ``0x26`` then the varint, and the
-    ``meta_data`` struct header (field 3) as ``0x1c``. pyarrow 25.0.1 writes ``file_offset``
+    ``meta_data`` struct header (field 3) as ``0x1c``. pyarrow 26.0.1 writes ``file_offset``
     as 0, so each chunk's header is the last byte of one ``26 00 1c`` in the footer, in
     row-group order, then column order. The count of headers fails loudly if a pyarrow upgrade
     changes that, rather than letting the flip land somewhere else.
@@ -2841,9 +2841,9 @@ def test_a_column_chunk_that_lost_its_metadata_is_unreadable(lake: Path, groups:
 
 @pytest.mark.parametrize("count", ["the first group's", "the final group's", "the file's own"])
 def test_a_footer_that_undercounts_its_rows_is_refused(lake: Path, count: str):
-    """A row group's ``num_rows`` is the count ``iter_batches`` reads that group by, while
-    ``pq.read_table`` decodes every value the chunks hold. A footer flip that lowers it by one
-    makes a streamed read drop a row and answer, where the whole read answers every row.
+    """A row group's ``num_rows`` is the count ``iter_batches`` reads that group by, and since
+    pyarrow 26 ``pq.read_table`` too. A footer flip that lowers it by one makes either read drop
+    a row and answer.
 
     The check compares the rows decoded with the file's own ``num_rows``. A check against the
     sum of the row groups' counts reads the same damaged field the stream did, and agrees with
@@ -2882,7 +2882,8 @@ def test_a_footer_that_undercounts_its_rows_is_refused(lake: Path, count: str):
             "the file's own": (19, 10, 10),
         }[count]
     )
-    assert pa_pq.read_table(path).num_rows == len(rows), "the whole read still sees every row"
+    short = 0 if count == "the file's own" else 1
+    assert pa_pq.read_table(path).num_rows == len(rows) - short, "the raw read says nothing"
     partition = _partition(lake)
 
     with pytest.raises(PartitionUnreadable) as caught:

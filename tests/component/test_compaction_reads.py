@@ -364,9 +364,9 @@ def test_a_footer_that_disagrees_with_the_write_raises_and_manifests_nothing(
        finds nothing.
     2. A chunk stored under a physical type the schema does not name is refused by a
        whole-table read.
-    3. A chunk declaring one value short of its row group is refused by a whole-table
-       read. The loader's filtered read decodes in batches and trusts the count, so it
-       checks the same rule after its decode, through ``lake.parquet_footer``.
+    3. A chunk declaring one value short of its row group reads whole with every row since
+       pyarrow 26, which no longer sizes a column by that count. The loader's filtered
+       read refuses it after its decode, through ``lake.parquet_footer``.
 
     The chunk-type case writes three row groups, because a batched read of a single group
     refuses that chunk on its own.
@@ -403,8 +403,9 @@ def test_each_footer_rewrite_passes_a_batched_count(tmp_path, case):
 
     Without this, a rewrite that also broke a page would pass the footer test for the
     wrong reason, because the count would raise first. A batched read of each rewritten
-    file returns all three rows. A whole-table read refuses the chunk-type and value-count
-    files, and reads the renamed file without ``occ_symbol``.
+    file returns all three rows. A whole-table read refuses the chunk-type file,
+    reads the renamed file without ``occ_symbol``, and reads every value of the value-count
+    file, so no read of that one says its footer is damaged.
     """
     rewrite, row_group_size = _FOOTER_REWRITES[case]
     path = tmp_path / "chains.parquet"
@@ -419,8 +420,8 @@ def test_each_footer_rewrite_passes_a_batched_count(tmp_path, case):
         with pytest.raises(OSError, match="ColumnMetaData type does not match"):
             pq.read_table(path, use_threads=False)
     else:
-        with pytest.raises(pa.ArrowInvalid, match="named bid expected length 3 but got length 2"):
-            pq.read_table(path, use_threads=False)
+        written = _chains(3, snap_ts=_snap(DAY, 0))["bid"].to_pylist()
+        assert pq.read_table(path, use_threads=False)["bid"].to_pylist() == written
 
 
 def _reader_of(metadata) -> tuple[SimpleNamespace, pa.Schema]:

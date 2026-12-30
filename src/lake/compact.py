@@ -410,10 +410,10 @@ def _footer_disagreement(reader: pq.ParquetFile, written: pa.Schema) -> str | No
     2. Each column chunk's physical type. A whole-table read refuses a chunk whose type
        disagrees with the schema, and a filtered read, which decodes the chunk's
        statistics by that type, can hang on it or abort the process.
-    3. Each column chunk's value count. A whole-table read sizes each column by it, so a
-       count that disagrees with its row group refuses the partition there. The loader's
-       filtered read decodes in batches and trusts the count, so it checks the same rule
-       after its decode, and the rule lives in ``lake.parquet_footer``, which both call.
+    3. Each column chunk's value count. A count that disagrees with its row group means one
+       of the two is wrong, and no read of the file can tell which. The loader's filtered
+       read refuses such a file after its decode, so a day sealed with one could not be
+       read back. The rule lives in ``lake.parquet_footer``, which both call.
 
     All three are metadata, so checking them decodes nothing. The chunk's statistics are
     never read here, because reading them from a chunk with the wrong type aborts the
@@ -2171,8 +2171,8 @@ def _seal(
     # every page decodes, and the digest attests the very bytes the count came from. The
     # count is summed over batches decoded from those same bytes, every column of every
     # row, so only one batch is ever decoded at a time. A batched read trusts footer facts
-    # that a whole-table read refuses on, so the same reader's footer is checked against
-    # the schema written. Without that, a day the loader cannot read would seal, and its
+    # that can be wrong while every page decodes, so the same reader's footer is checked
+    # against the schema written. Without that, a day the loader cannot read would seal, and its
     # segments would be deleted.
     written = partition.read_bytes()
     reader = pq.ParquetFile(pa.BufferReader(written))

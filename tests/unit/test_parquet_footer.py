@@ -1,16 +1,32 @@
-"""The footer rule ``lake.parquet_footer`` checks, against footer metadata built in memory.
+"""The two footer rules ``lake.parquet_footer`` checks.
 
-A real footer whose counts disagree has to be damaged byte by byte, which the component
-tests for compaction and the loader do. These build the metadata as plain objects instead,
-so a case can place a list column and a damaged flat column in one row group without
-writing a file. ``fake_footer`` builds them, and compaction's footer tests use it too.
+The first runs against footer metadata built in memory. A real footer whose counts disagree
+has to be damaged byte by byte, which the component tests for compaction and the loader do.
+These build the metadata as plain objects instead, so a case can place a list column and a
+damaged flat column in one row group without writing a file. ``fake_footer`` builds them, and
+compaction's footer tests use it too.
+
+The second, ``read_whole``, runs against small files written here, because what it guards is
+how the installed pyarrow reads a damaged count. The last test keeps every whole-file read in
+``src/lake`` going through it.
 """
 
 from __future__ import annotations
 
+import ast
+from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
-from lake.parquet_footer import CountDisagreement, count_disagreement
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+import lake
+from lake import parquet_footer
+from lake.parquet_footer import CountDisagreement, count_disagreement, read_whole
+from lake.security_master import MasterUnreadable, SecurityMaster
+from tests.support.parquet_damage import row_group_rows
 
 
 def fake_footer(
@@ -58,3 +74,88 @@ def test_a_list_column_does_not_end_the_check_of_its_row_group():
     found = count_disagreement(metadata, [0], [0, 1])
 
     assert found == CountDisagreement(group=0, leaf=1, rows=3, values=2)
+
+
+START = datetime(2026, 9, 1, 13, 30, tzinfo=UTC)
+TABLE = pa.table({"n": list(range(20)), "s": [str(n) for n in range(20)]})
+
+
+def _two_groups(path: Path) -> Path:
+    pq.write_table(TABLE, path, row_group_size=10)
+    return path
+
+
+def test_a_healthy_file_reads_as_pyarrow_reads_it(tmp_path: Path):
+    path = _two_groups(tmp_path / "t.parquet")
+
+    assert read_whole(path).equals(pq.read_table(path), check_metadata=True)
+    assert read_whole(str(path), columns=["s"]).equals(TABLE.select(["s"]))
+
+
+@pytest.mark.parametrize("group", [0, 1])
+@pytest.mark.parametrize("columns", [None, ["s"]], ids=["every-column", "one-column"])
+def test_a_group_that_counts_one_row_short_is_refused(tmp_path: Path, group: int, columns):
+    """pyarrow 26 answers this file with 19 rows and no error, where 25 answered all 20.
+
+    The first assertion is that answer. When a later pyarrow refuses the file or reads every
+    row, it fails, and this module's docstring is due a change.
+    """
+    path = _two_groups(tmp_path / "t.parquet")
+    path.write_bytes(row_group_rows(path.read_bytes(), group, 9))
+    assert pq.read_table(path, columns=columns).num_rows == 19
+
+    with pytest.raises(pa.ArrowInvalid) as caught:
+        read_whole(path, columns=columns)
+
+    assert str(caught.value) == f"{path}: the file's metadata counts 20 rows, and 19 decoded"
+
+
+def test_a_file_replaced_between_the_two_opens_reads_as_the_new_file(tmp_path: Path, monkeypatch):
+    """A writer's rename between the decode and the footer is not damage, so the read runs again."""
+    path = _two_groups(tmp_path / "t.parquet")
+    grown = pa.concat_tables([TABLE, TABLE])
+    real = pq.read_metadata
+
+    def replaced_first(where):
+        if real(where).num_rows == TABLE.num_rows:
+            pq.write_table(grown, tmp_path / "new.parquet")
+            (tmp_path / "new.parquet").replace(path)
+        return real(where)
+
+    monkeypatch.setattr(parquet_footer.pq, "read_metadata", replaced_first)
+
+    assert read_whole(path).equals(grown)
+
+
+def test_a_reference_table_short_a_row_is_unreadable_rather_than_short(tmp_path: Path):
+    """The master is read whole, changed and rewritten, so a row missed here would be lost."""
+    path = tmp_path / "security_master.parquet"
+    master = SecurityMaster()
+    for ticker in ("SPY", "QQQ"):
+        master.register(
+            kind="equity", ticker=ticker, valid_from=date(2026, 9, 1), capture_start=START
+        )
+    master.write(path)
+    assert len(SecurityMaster.read(path).to_table()) == 2
+    path.write_bytes(row_group_rows(path.read_bytes(), 0, 1))
+
+    with pytest.raises(MasterUnreadable, match="counts 2 rows, and 1 decoded"):
+        SecurityMaster.read(path)
+
+
+def test_every_whole_file_read_goes_through_the_checked_one():
+    """``pq.read_table`` anywhere else would answer a damaged file short with no error.
+
+    A row-group read sizes a column the same way, so it is looked for too. A batched read,
+    ``iter_batches``, has checks of its own at each caller.
+    """
+    unchecked = {"read_table", "read_row_group", "read_row_groups", "read_pandas"}
+    found = []
+    for path in sorted(Path(lake.__file__).parent.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = node.attr if isinstance(node, ast.Attribute) else None
+            if isinstance(node, ast.alias):
+                name = node.name
+            if name in unchecked:
+                found.append(path.name)
+    assert found == ["parquet_footer.py"]

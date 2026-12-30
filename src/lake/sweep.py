@@ -576,9 +576,9 @@ def count_gaps(lake_root: Path | str, day: date) -> int | None:
     unchanged by it.
     """
     import pyarrow.compute as pc
-    import pyarrow.parquet as pq
 
     from lake.journal import ROW_KIND_COLUMN, ROW_KIND_GAP
+    from lake.parquet_footer import read_whole
 
     root = Path(lake_root)
     total = 0
@@ -586,7 +586,7 @@ def count_gaps(lake_root: Path | str, day: date) -> int | None:
     for surface in (CHAINS, QUOTES):
         for partition in sorted((root / surface).glob(f"ticker=*/date={day.isoformat()}.parquet")):
             found = True
-            table = pq.read_table(partition, columns=[ROW_KIND_COLUMN])
+            table = read_whole(partition, columns=[ROW_KIND_COLUMN])
             column = table[ROW_KIND_COLUMN]
             total += pc.sum(pc.equal(column, ROW_KIND_GAP)).as_py() or 0
     return total if found else None
