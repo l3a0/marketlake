@@ -627,7 +627,7 @@ def _batches(
        that does not decode, or as a partition short of the running schema.
     3. Every row decoded is counted, and a total that differs from the footer's
        ``num_rows`` is refused once the stream ends. ``iter_batches`` can end short without
-       raising where ``pq.read_table`` raises, and a short stream reads as a day with no
+       raising, and a short stream reads as a day with no
        retype after the cut, which is the silent failure the fold over every batch exists
        to prevent.
 

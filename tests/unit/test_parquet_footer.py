@@ -7,8 +7,9 @@ damaged flat column in one row group without writing a file. ``fake_footer`` bui
 compaction's footer tests use it too.
 
 The second, ``read_whole``, runs against small files written here, because what it guards is
-how the installed pyarrow reads a damaged count. The last test keeps every whole-file read in
-``src/lake`` going through it.
+how the installed pyarrow reads a damaged count. The last two tests read the source. One
+keeps every whole-file read in ``src/lake`` going through it, and the other pins which files
+open Parquet by another route.
 """
 
 from __future__ import annotations
@@ -160,18 +161,38 @@ def test_a_file_replaced_or_removed_during_the_read_answers_from_the_one_opened(
     assert read_whole(path).equals(TABLE)
 
 
-def test_an_error_names_the_file_as_pyarrow_names_it(tmp_path: Path):
-    """An error over an open handle says ``<Buffer>``, and the report prints only the message."""
-    path = tmp_path / "t.parquet"
+def _not_parquet(path: Path) -> type[Exception]:
     path.write_bytes(b"not a parquet file")
-    with pytest.raises(pa.ArrowInvalid) as given_the_path:
+    return pa.ArrowInvalid
+
+
+def _garbage_footer(path: Path) -> type[Exception]:
+    raw = _two_groups(path).read_bytes()
+    path.write_bytes(raw[:-28] + b"\xff" * 20 + raw[-8:])
+    return OSError
+
+
+@pytest.mark.parametrize("damage", [_not_parquet, _garbage_footer])
+def test_an_error_names_the_file_as_pyarrow_names_it(tmp_path: Path, damage):
+    """An error over an open handle says ``<Buffer>``, and the report prints only the message.
+
+    The class is kept, because a reference table's reader raises an ``OSError`` as it is and
+    calls any other error an unreadable file.
+    """
+    path = tmp_path / "t.parquet"
+    kind = damage(path)
+    with pytest.raises(kind) as given_the_path:
         pq.read_table(path)
 
-    with pytest.raises(pa.ArrowInvalid) as caught:
+    with pytest.raises(kind) as caught:
         read_whole(path)
 
+    assert type(caught.value) is type(given_the_path.value) is kind
     assert str(path) in str(caught.value)
     assert str(caught.value) == str(given_the_path.value)
+
+
+def test_a_missing_file_is_a_missing_file(tmp_path: Path):
     with pytest.raises(FileNotFoundError, match="gone.parquet"):
         read_whole(tmp_path / "gone.parquet")
 
@@ -202,6 +223,8 @@ def _names_used_in_src() -> dict[str, set[str]]:
                 names.add(node.attr)
             elif isinstance(node, ast.alias):
                 names.add(node.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names.add(node.module)
     return used
 
 
